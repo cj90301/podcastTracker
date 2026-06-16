@@ -289,7 +289,65 @@ def sanitize_error(exc: Exception) -> str:
     message = str(exc)
     if "Incorrect API key provided" in message or "invalid_api_key" in message:
         return "OpenAI API key invalid. Please update OPENAI_API_KEY in .env."
+    if "insufficient_quota" in message or "exceeded your current quota" in message:
+        return "OpenAI API quota exceeded. Please check project billing/limits for this API key."
     return message
+
+
+def call_openai_chat_with_powershell(model: str, messages: list[dict], temperature: float) -> str:
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is not set.")
+
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+        },
+        ensure_ascii=False,
+    )
+    script = r"""
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$body = [Console]::In.ReadToEnd()
+$headers = @{
+  "Authorization" = "Bearer $env:OPENAI_API_KEY"
+  "Content-Type" = "application/json; charset=utf-8"
+}
+$response = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers $headers -Body $body
+$response.choices[0].message.content
+""".strip()
+
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        input=payload,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "PowerShell OpenAI request failed.")
+    return result.stdout.strip()
+
+
+def call_openai_chat(client, model: str, messages: list[dict], temperature: float = 0.2) -> str:
+    backend = os.getenv("OPENAI_CHAT_BACKEND", "auto").lower()
+    if backend == "powershell":
+        return call_openai_chat_with_powershell(model, messages, temperature)
+
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+        )
+        return response.choices[0].message.content or ""
+    except Exception as exc:
+        if backend == "auto" and "Connection error" in str(exc):
+            return call_openai_chat_with_powershell(model, messages, temperature)
+        raise
 
 
 def summarize_episode(client, episode: Episode, transcript: str) -> str:
@@ -337,7 +395,8 @@ Podcast：{episode.source_name}
 {source_text[:90000]}
 """.strip()
 
-    response = client.chat.completions.create(
+    return call_openai_chat(
+        client,
         model=model,
         messages=[
             {"role": "system", "content": "你是嚴謹、克制、重視可查證性的繁體中文財經分析助理。"},
@@ -345,7 +404,6 @@ Podcast：{episode.source_name}
         ],
         temperature=0.2,
     )
-    return response.choices[0].message.content or ""
 
 
 def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episode, str]]) -> str:
@@ -394,7 +452,8 @@ def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episo
 {chr(10).join(joined)}
 """.strip()
 
-    response = client.chat.completions.create(
+    return call_openai_chat(
+        client,
         model=model,
         messages=[
             {"role": "system", "content": "你是嚴謹的繁體中文財經編輯，擅長把長音訊整理成高訊號每日摘要。"},
@@ -402,7 +461,6 @@ def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episo
         ],
         temperature=0.2,
     )
-    return response.choices[0].message.content or ""
 
 
 def send_email(config: dict, subject: str, body: str) -> None:
