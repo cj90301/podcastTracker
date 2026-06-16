@@ -5,6 +5,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $Root = (Resolve-Path "$PSScriptRoot\..").Path
 $DefaultPython = Join-Path $Root ".venv\Scripts\python.exe"

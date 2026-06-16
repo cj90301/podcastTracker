@@ -20,6 +20,13 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+若本機沒有 `py` launcher，可使用專案內 runtime：
+
+```powershell
+.\.python\python.exe -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
 3. 複製 `.env.example` 為 `.env`，填入：
 
 - `OPENAI_API_KEY`
@@ -64,6 +71,22 @@ data\digests\YYYY-MM-DD.txt
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --lookback-days 7 --dry-run
+```
+
+只處理指定頻道最新一集，例如 Gooaye 股癌：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --source-name "Gooaye 股癌" --latest-only
+```
+
+此模式會輸出：
+
+```text
+data\audio\
+data\audio_compressed\
+data\transcripts\
+data\digests\
+data\costs\
 ```
 
 真的要寄 email 時才加：
@@ -123,9 +146,9 @@ AUDIO_SAMPLE_RATE=16000
 
 - 觸發程序：每天 21:30
 - 動作：啟動程式
-- 程式或指令碼：`D:\Development\Python workspace\syncDoc\.venv\Scripts\python.exe`
-- 新增引數：`D:\Development\Python workspace\syncDoc\src\podcast_digest.py`
-- 起始位置：`D:\Development\Python workspace\syncDoc`
+- 程式或指令碼：`D:\Dev\Python Workspace\syncDoc\.venv\Scripts\python.exe`
+- 新增引數：`D:\Dev\Python Workspace\syncDoc\src\podcast_digest.py`
+- 起始位置：`D:\Dev\Python Workspace\syncDoc`
 
 ## 成本控制
 
@@ -133,3 +156,11 @@ AUDIO_SAMPLE_RATE=16000
 - 音檔不會永久保存，只在暫存資料夾處理。
 - 若想先只用節目描述測摘要，把 `.env` 的 `TRANSCRIBE_AUDIO=false`。
 - 模型可調整：`OPENAI_TRANSCRIBE_MODEL`、`OPENAI_SUMMARY_MODEL`。
+- 成本估算會寫入 `data/costs/`，實際帳單仍以 OpenAI usage dashboard 為準。
+- 可用 `.env` 調整估算單價：
+
+```text
+TRANSCRIBE_USD_PER_MINUTE=0.006
+SUMMARY_INPUT_USD_PER_1M=0.15
+SUMMARY_OUTPUT_USD_PER_1M=0.60
+```

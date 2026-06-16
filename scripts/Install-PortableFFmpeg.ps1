@@ -3,6 +3,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $Root = (Resolve-Path "$PSScriptRoot\..").Path
 $ToolsDir = Join-Path $Root "tools"
