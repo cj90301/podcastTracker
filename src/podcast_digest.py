@@ -27,9 +27,16 @@ CONFIG_PATH = ROOT / "config" / "sources.json"
 DATA_DIR = ROOT / "data"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
+AUDIO_DIR = DATA_DIR / "audio"
+COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
+TRANSCRIPT_DIR = DATA_DIR / "transcripts"
+COST_DIR = DATA_DIR / "costs"
 DEFAULT_SEGMENT_SECONDS = 600
 DEFAULT_AUDIO_BITRATE = "48k"
 DEFAULT_AUDIO_SAMPLE_RATE = "16000"
+DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
+DEFAULT_SUMMARY_INPUT_USD_PER_1M = "0.15"
+DEFAULT_SUMMARY_OUTPUT_USD_PER_1M = "0.60"
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -75,6 +82,84 @@ class Episode:
         return f"{self.source_name}:{self.guid}"
 
 
+class CostTracker:
+    def __init__(self) -> None:
+        self.transcriptions: list[dict] = []
+        self.chat_calls: list[dict] = []
+
+    def add_transcription(
+        self,
+        *,
+        model: str,
+        audio_seconds: float | None,
+        input_path: Path,
+        submitted_paths: list[Path],
+    ) -> None:
+        usd_per_minute = env_float("TRANSCRIBE_USD_PER_MINUTE", DEFAULT_TRANSCRIBE_USD_PER_MINUTE)
+        minutes = (audio_seconds or 0) / 60
+        self.transcriptions.append(
+            {
+                "model": model,
+                "audio_seconds": round(audio_seconds, 3) if audio_seconds is not None else None,
+                "audio_minutes": round(minutes, 3) if audio_seconds is not None else None,
+                "usd_per_minute": usd_per_minute,
+                "estimated_usd": round(minutes * usd_per_minute, 6) if audio_seconds is not None else None,
+                "input_path": str(input_path),
+                "input_bytes": input_path.stat().st_size if input_path.exists() else None,
+                "submitted_files": [
+                    {
+                        "path": str(path),
+                        "bytes": path.stat().st_size if path.exists() else None,
+                    }
+                    for path in submitted_paths
+                ],
+            }
+        )
+
+    def add_chat(self, *, model: str, usage) -> None:
+        input_tokens = getattr(usage, "prompt_tokens", None) if usage else None
+        output_tokens = getattr(usage, "completion_tokens", None) if usage else None
+        total_tokens = getattr(usage, "total_tokens", None) if usage else None
+        input_usd_per_1m = env_float("SUMMARY_INPUT_USD_PER_1M", DEFAULT_SUMMARY_INPUT_USD_PER_1M)
+        output_usd_per_1m = env_float("SUMMARY_OUTPUT_USD_PER_1M", DEFAULT_SUMMARY_OUTPUT_USD_PER_1M)
+        estimated_usd = None
+        if input_tokens is not None and output_tokens is not None:
+            estimated_usd = (input_tokens / 1_000_000 * input_usd_per_1m) + (
+                output_tokens / 1_000_000 * output_usd_per_1m
+            )
+
+        self.chat_calls.append(
+            {
+                "model": model,
+                "prompt_tokens": input_tokens,
+                "completion_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "input_usd_per_1m_tokens": input_usd_per_1m,
+                "output_usd_per_1m_tokens": output_usd_per_1m,
+                "estimated_usd": round(estimated_usd, 6) if estimated_usd is not None else None,
+            }
+        )
+
+    def summary(self) -> dict:
+        transcription_total = sum(
+            item["estimated_usd"] or 0 for item in self.transcriptions
+        )
+        chat_total = sum(item["estimated_usd"] or 0 for item in self.chat_calls)
+        return {
+            "transcription_estimated_usd": round(transcription_total, 6),
+            "chat_estimated_usd": round(chat_total, 6),
+            "total_estimated_usd": round(transcription_total + chat_total, 6),
+            "transcriptions": self.transcriptions,
+            "chat_calls": self.chat_calls,
+            "pricing": {
+                "transcribe_usd_per_minute_env": "TRANSCRIBE_USD_PER_MINUTE",
+                "summary_input_usd_per_1m_env": "SUMMARY_INPUT_USD_PER_1M",
+                "summary_output_usd_per_1m_env": "SUMMARY_OUTPUT_USD_PER_1M",
+                "note": "Estimated only. Check the OpenAI usage dashboard for final billed usage.",
+            },
+        }
+
+
 def normalize_text(value: str) -> str:
     value = unescape(value or "")
     value = re.sub(r"<[^>]+>", " ", value)
@@ -82,6 +167,14 @@ def normalize_text(value: str) -> str:
     value = re.sub(r"\n\s+", "\n", value)
     value = re.sub(r"\n{3,}", "\n\n", value)
     return value.strip()
+
+
+def env_float(name: str, default: str) -> float:
+    value = os.getenv(name, default)
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a number, got: {value}") from exc
 
 
 def html_to_text(value: str) -> str:
@@ -183,6 +276,25 @@ def save_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def find_sources(config: dict, source_name: str | None) -> list[dict]:
+    sources = [source for source in config.get("sources", []) if source.get("type") == "podcast_rss"]
+    if not source_name:
+        return sources
+
+    matched = [source for source in sources if source.get("name") == source_name]
+    if not matched:
+        available = ", ".join(source.get("name", "(unnamed)") for source in sources)
+        raise RuntimeError(f"Source not found: {source_name}. Available sources: {available}")
+    return matched
+
+
+def latest_episode(source: dict, tz: ZoneInfo) -> Episode:
+    episodes = parse_rss(source, tz)
+    if not episodes:
+        raise RuntimeError(f"No episodes found for source: {source['name']}")
+    return max(episodes, key=lambda episode: episode.pub_dt)
+
+
 def selected_dates(target: date, lookback_days: int) -> set[date]:
     return {target - timedelta(days=offset) for offset in range(lookback_days + 1)}
 
@@ -194,6 +306,37 @@ def download_audio(url: str, target: Path) -> Path:
         with target.open("wb") as file:
             shutil.copyfileobj(response, file)
     return target
+
+
+def get_audio_duration_seconds(audio_path: Path) -> float | None:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return None
+
+    ffprobe = Path(ffmpeg).with_name("ffprobe.exe")
+    probe_cmd = str(ffprobe) if ffprobe.exists() else "ffprobe"
+    result = subprocess.run(
+        [
+            probe_cmd,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return None
 
 
 def find_ffmpeg() -> str | None:
@@ -373,7 +516,8 @@ def analyze_audio_command(args: argparse.Namespace) -> int:
 
     client = OpenAI()
     max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
-    transcript = transcribe_audio_file(client, audio_path, max_mb=max_mb)
+    cost_tracker = CostTracker()
+    transcript = transcribe_audio_file(client, audio_path, max_mb=max_mb, cost_tracker=cost_tracker)
 
     episode = Episode(
         source_name=args.audio_source,
@@ -385,7 +529,7 @@ def analyze_audio_command(args: argparse.Namespace) -> int:
         audio_url=None,
         duration_seconds=None,
     )
-    analysis = summarize_episode(client, episode, transcript)
+    analysis = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
 
     transcript_path = DATA_DIR / "transcripts" / f"{audio_path.stem}.txt"
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
@@ -394,15 +538,36 @@ def analyze_audio_command(args: argparse.Namespace) -> int:
     output_path = OUTPUT_DIR / f"{audio_path.stem}-analysis.txt"
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     output_path.write_text(analysis, encoding="utf-8")
+    cost_path = COST_DIR / f"{audio_path.stem}-cost.json"
+    write_cost_report(
+        cost_path,
+        episode=episode,
+        cost_tracker=cost_tracker,
+        artifacts={
+            "audio_path": str(audio_path),
+            "audio_bytes": audio_path.stat().st_size if audio_path.exists() else None,
+            "transcript_path": str(transcript_path),
+            "transcript_bytes": transcript_path.stat().st_size if transcript_path.exists() else None,
+            "analysis_path": str(output_path),
+            "analysis_bytes": output_path.stat().st_size if output_path.exists() else None,
+        },
+    )
 
     print(f"Transcript written to {transcript_path}")
     print(f"Analysis written to {output_path}")
+    print(f"Cost report written to {cost_path}")
     return 0
 
 
-def transcribe_audio_file(client, audio_path: Path, max_mb: int) -> str:
+def transcribe_audio_file(
+    client,
+    audio_path: Path,
+    max_mb: int,
+    cost_tracker: CostTracker | None = None,
+) -> str:
     model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
     parts = split_audio_if_needed(audio_path, max_mb=max_mb)
+    audio_seconds = get_audio_duration_seconds(audio_path)
 
     transcripts: list[str] = []
     for index, part in enumerate(parts, start=1):
@@ -415,10 +580,17 @@ def transcribe_audio_file(client, audio_path: Path, max_mb: int) -> str:
                 response_format="text",
             )
         transcripts.append(str(result).strip())
+    if cost_tracker:
+        cost_tracker.add_transcription(
+            model=model,
+            audio_seconds=audio_seconds,
+            input_path=audio_path,
+            submitted_paths=parts,
+        )
     return "\n\n".join(part for part in transcripts if part)
 
 
-def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
+def transcribe_episode(client, episode: Episode, max_mb: int, cost_tracker: CostTracker | None = None) -> str:
     if not episode.audio_url:
         return ""
 
@@ -429,6 +601,7 @@ def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
         compressed_path = Path(temp) / f"{safe_filename(episode.guid)}_compressed.mp3"
         compress_audio(audio_path, compressed_path)
         parts = split_audio_if_needed(compressed_path, max_mb=max_mb)
+        audio_seconds = episode.duration_seconds or get_audio_duration_seconds(compressed_path)
 
         transcripts: list[str] = []
         for index, part in enumerate(parts, start=1):
@@ -441,11 +614,117 @@ def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
                     response_format="text",
                 )
             transcripts.append(str(result).strip())
+        if cost_tracker:
+            cost_tracker.add_transcription(
+                model=model,
+                audio_seconds=float(audio_seconds) if audio_seconds is not None else None,
+                input_path=compressed_path,
+                submitted_paths=parts,
+            )
     return "\n\n".join(part for part in transcripts if part)
 
 
 def safe_filename(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)[:80] or "episode"
+    value = re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
+    value = re.sub(r"_+", "_", value).strip("_.-")
+    return value[:80] or "episode"
+
+
+def episode_slug(episode: Episode) -> str:
+    return safe_filename(f"{episode.source_name}-{episode.title}").lower()
+
+
+def write_cost_report(
+    path: Path,
+    *,
+    episode: Episode,
+    cost_tracker: CostTracker,
+    artifacts: dict,
+) -> None:
+    report = {
+        "episode": {
+            "source": episode.source_name,
+            "title": episode.title,
+            "guid": episode.guid,
+            "link": episode.link,
+            "pub_dt": episode.pub_dt.isoformat(),
+            "duration_seconds": episode.duration_seconds,
+        },
+        "artifacts": artifacts,
+        "costs": cost_tracker.summary(),
+    }
+    save_json(path, report)
+
+
+def process_single_episode_command(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
+    if not args.source_name:
+        raise RuntimeError("--latest-only requires --source-name.")
+
+    try:
+        from openai import OpenAI
+    except ModuleNotFoundError as exc:
+        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+
+    sources = find_sources(config, args.source_name)
+    episode = latest_episode(sources[0], tz)
+    if not episode.audio_url:
+        raise RuntimeError(f"Latest episode has no audio URL: {episode.title}")
+
+    client = OpenAI()
+    max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
+    bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
+    slug = episode_slug(episode)
+
+    AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    COMPRESSED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    COST_DIR.mkdir(parents=True, exist_ok=True)
+
+    audio_path = AUDIO_DIR / f"{slug}.mp3"
+    compressed_path = COMPRESSED_AUDIO_DIR / f"{slug}-mono-{bitrate}.mp3"
+    transcript_path = TRANSCRIPT_DIR / f"{slug}-transcript.txt"
+    analysis_path = OUTPUT_DIR / f"{slug}-analysis.txt"
+    cost_path = COST_DIR / f"{slug}-cost.json"
+
+    print(f"Latest episode: {episode.source_name} - {episode.title}")
+    if args.force or not audio_path.exists():
+        print(f"Downloading audio to {audio_path}")
+        download_audio(episode.audio_url, audio_path)
+    else:
+        print(f"Using existing audio: {audio_path}")
+
+    if args.force or not compressed_path.exists():
+        print(f"Compressing audio to {compressed_path}")
+        compress_audio(audio_path, compressed_path)
+    else:
+        print(f"Using existing compressed audio: {compressed_path}")
+
+    cost_tracker = CostTracker()
+    transcript = transcribe_audio_file(client, compressed_path, max_mb=max_mb, cost_tracker=cost_tracker)
+    transcript_path.write_text(transcript, encoding="utf-8")
+
+    analysis = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    analysis_path.write_text(analysis, encoding="utf-8")
+
+    artifacts = {
+        "audio_path": str(audio_path),
+        "audio_bytes": audio_path.stat().st_size if audio_path.exists() else None,
+        "compressed_audio_path": str(compressed_path),
+        "compressed_audio_bytes": compressed_path.stat().st_size if compressed_path.exists() else None,
+        "transcript_path": str(transcript_path),
+        "transcript_bytes": transcript_path.stat().st_size if transcript_path.exists() else None,
+        "analysis_path": str(analysis_path),
+        "analysis_bytes": analysis_path.stat().st_size if analysis_path.exists() else None,
+    }
+    write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
+
+    summary = cost_tracker.summary()
+    print(f"Transcript written to {transcript_path}")
+    print(f"Analysis written to {analysis_path}")
+    print(f"Cost report written to {cost_path}")
+    print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
+    return 0
 
 
 def sanitize_error(exc: Exception) -> str:
@@ -502,7 +781,13 @@ $content = $response.choices[0].message.content
     return base64.b64decode(result.stdout.strip()).decode("utf-8")
 
 
-def call_openai_chat(client, model: str, messages: list[dict], temperature: float = 0.2) -> str:
+def call_openai_chat(
+    client,
+    model: str,
+    messages: list[dict],
+    temperature: float = 0.2,
+    cost_tracker: CostTracker | None = None,
+) -> str:
     backend = os.getenv("OPENAI_CHAT_BACKEND", "auto").lower()
     if backend == "powershell":
         return call_openai_chat_with_powershell(model, messages, temperature)
@@ -513,6 +798,8 @@ def call_openai_chat(client, model: str, messages: list[dict], temperature: floa
             messages=messages,
             temperature=temperature,
         )
+        if cost_tracker:
+            cost_tracker.add_chat(model=model, usage=getattr(response, "usage", None))
         return response.choices[0].message.content or ""
     except Exception as exc:
         if backend == "auto" and "Connection error" in str(exc):
@@ -520,29 +807,38 @@ def call_openai_chat(client, model: str, messages: list[dict], temperature: floa
         raise
 
 
-def summarize_episode(client, episode: Episode, transcript: str) -> str:
+def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: CostTracker | None = None) -> str:
     model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
     source_text = transcript.strip() if transcript.strip() else episode.description
     if not source_text:
         source_text = "(沒有可用文字稿或節目描述)"
 
     prompt = f"""
-你是台灣繁體中文財經研究助理。請根據 Podcast 文字稿或節目描述，輸出可放入每日 digest 的財經分析。
+你是繁體中文 Podcast 財經摘要編輯，不是投資顧問。請根據 Podcast 文字稿或節目描述，整理成可追蹤的市場筆記。
 
-要求：
+處理原則：
 - 使用繁體中文。
+- 只根據原文內容，不補外部資料。
+- 聚焦財經、投資、產業、總經、政策、公司、資產價格與市場情緒。
+- 忽略廣告、贊助商資訊、折扣碼、產品推廣、工商口播，不要放入摘要或投資分析。
+- 其他與投資無關的話題請放到「其他」，不要硬轉成市場觀點。
 - 區分「事實」、「主持人/來賓觀點」、「推測或需要查證」。
-- 聚焦財經、投資、產業、總經、政策、公司與市場情緒。
-- 廣告、寒暄、無關閒聊請大幅濃縮或略過。
-- 不要提供個人化投資建議；可寫「可能影響」與「需追蹤」。
-- 若原文資訊不足，請明說，不要腦補。
-- 多空評價必須保守；沒有足夠證據時給「中性」。
+- 不要提供個人化投資建議；可寫「可能影響」、「需追蹤」與「待驗證」。
+- 若原文資訊不足，請明說「資訊不足，無法判斷」，不要腦補。
+- 多空評價預設為「中性」；只有原文有明確理由時才可改成看多或看空。
 
 請用以下格式：
-## 一、整體方向：總經 / 大盤
+## 一、本集一句話摘要
 
-### 重點摘要
--
+## 二、投資相關重點
+- 重點：
+- 原文依據：
+- 事實 / 觀點 / 推測：
+- 可能影響：
+- 待查證：
+- 信心程度：高 / 中 / 低
+
+## 三、總經 / 大盤 / 市場情緒
 
 ### 市場訊號
 - 總經：
@@ -559,36 +855,27 @@ def summarize_episode(client, episode: Episode, transcript: str) -> str:
 ### 信心程度
 高 / 中 / 低
 
-## 二、個股
+## 四、個股 / 產業 / 資產
 
-### 個股清單
-- 公司/標的：
-  - 事件：
-  - 可能影響：
+### 清單
+- 標的：
+  - 提到內容：
+  - 原文依據：
   - 利多因素：
   - 利空因素：
   - 待查證：
   - 評價：看多 / 看空 / 中性
   - 信心程度：高 / 中 / 低
 
-## 三、今日總結
-
-### 整體市場評價
-看多 / 看空 / 中性
-
-### 個股機會與風險
-- 看多：
-- 看空：
-- 中性：
-- 需追蹤：
-
-## 四、事實 / 觀點 / 推測
-- 事實：
-- 觀點：
-- 推測或待查：
-
-## 五、風險與查證
+## 五、需追蹤事項
 -
+
+## 六、其他
+- 與投資無關但值得保留的內容：
+- 已忽略內容：廣告 / 贊助商 / 工商 / 寒暄 / 低資訊量閒聊
+
+## 七、可放入每日 Digest 的短版
+300 字以內，保守、清楚、不可像投資建議。
 
 Podcast：{episode.source_name}
 標題：{episode.title}
@@ -607,10 +894,16 @@ Podcast：{episode.source_name}
             {"role": "user", "content": prompt},
         ],
         temperature=0.2,
+        cost_tracker=cost_tracker,
     )
 
 
-def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episode, str]]) -> str:
+def build_daily_digest(
+    client,
+    target: date,
+    episode_summaries: list[tuple[Episode, str]],
+    cost_tracker: CostTracker | None = None,
+) -> str:
     if not episode_summaries:
         return f"# Podcast 財經摘要 - {target.isoformat()}\n\n今天沒有偵測到新集數。"
 
@@ -669,8 +962,14 @@ def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episo
 ## 四、風險與查證
 - ...
 
+## 五、其他
+- 與投資無關但值得保留的內容：
+- 已忽略內容：廣告 / 贊助商 / 工商 / 寒暄 / 低資訊量閒聊
+
 請避免投資建議口吻，改用「可能影響」、「需追蹤」、「待驗證」。
 多空評價必須保守；沒有足夠證據時給「中性」。
+彙整時請忽略廣告、贊助商、折扣碼、產品推廣與工商口播。
+其他與投資無關的話題只能放在「其他」，不要放進總經、大盤、個股或投資結論。
 
 素材：
 {chr(10).join(joined)}
@@ -684,6 +983,7 @@ def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episo
             {"role": "user", "content": prompt},
         ],
         temperature=0.2,
+        cost_tracker=cost_tracker,
     )
 
 
@@ -719,6 +1019,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
     parser.add_argument("--date", help="Target local date, YYYY-MM-DD. Defaults to today.")
     parser.add_argument("--lookback-days", type=int, default=0)
+    parser.add_argument("--source-name", help="Only process the podcast source with this exact name.")
+    parser.add_argument("--latest-only", action="store_true", help="Process the latest episode for --source-name.")
     parser.add_argument("--dry-run", action="store_true", help="Preview output without updating processed state.")
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
@@ -757,6 +1059,9 @@ def main() -> int:
 
     config = load_json(args.config, default={})
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
+    if args.latest_only:
+        return process_single_episode_command(args, config, tz)
+
     target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
     dates = selected_dates(target, args.lookback_days)
     send_empty = os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
@@ -770,7 +1075,7 @@ def main() -> int:
 
     print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
     episodes: list[Episode] = []
-    for source in config.get("sources", []):
+    for source in find_sources(config, args.source_name):
         if source.get("type") != "podcast_rss":
             print(f"Skipping unsupported source: {source.get('name')}")
             continue
@@ -794,6 +1099,7 @@ def main() -> int:
         raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
 
     client = OpenAI()
+    cost_tracker = CostTracker()
     episode_summaries: list[tuple[Episode, str]] = []
     errors: list[str] = []
 
@@ -802,8 +1108,8 @@ def main() -> int:
         try:
             transcript = ""
             if transcribe_audio and episode.audio_url:
-                transcript = transcribe_episode(client, episode, max_mb=max_mb)
-            summary = summarize_episode(client, episode, transcript)
+                transcript = transcribe_episode(client, episode, max_mb=max_mb, cost_tracker=cost_tracker)
+            summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
             episode_summaries.append((episode, summary))
 
             if not args.dry_run:
@@ -819,7 +1125,7 @@ def main() -> int:
             print(f"ERROR: {errors[-1]}", file=sys.stderr)
 
     if episode_summaries:
-        digest = build_daily_digest(client, target, episode_summaries)
+        digest = build_daily_digest(client, target, episode_summaries, cost_tracker=cost_tracker)
     else:
         digest = f"# Podcast 財經摘要 - {target.isoformat()}\n\n偵測到 {len(pending)} 集待處理，但沒有成功產生摘要。"
     if errors:
@@ -827,12 +1133,26 @@ def main() -> int:
 
     output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
     output_path.write_text(digest, encoding="utf-8")
+    COST_DIR.mkdir(parents=True, exist_ok=True)
+    cost_path = COST_DIR / f"{target.isoformat()}.json"
+    save_json(
+        cost_path,
+        {
+            "target_date": target.isoformat(),
+            "episodes_found": len(episodes),
+            "episodes_pending": len(pending),
+            "episodes_summarized": len(episode_summaries),
+            "errors": errors,
+            "costs": cost_tracker.summary(),
+        },
+    )
 
     subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} {target.isoformat()}"
     if args.dry_run:
         print("\n--- DRY RUN DIGEST ---\n")
         print(textwrap.shorten(digest.replace("\n", " "), width=2000, placeholder=" ..."))
         print(f"\nDigest written to {output_path}")
+        print(f"Cost report written to {cost_path}")
         return 0
 
     if args.send_email:
@@ -841,6 +1161,7 @@ def main() -> int:
 
     save_json(STATE_PATH, state)
     print(f"Digest written to {output_path}")
+    print(f"Cost report written to {cost_path}")
     return 0
 
 
