@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -315,8 +316,15 @@ $headers = @{
   "Authorization" = "Bearer $env:OPENAI_API_KEY"
   "Content-Type" = "application/json; charset=utf-8"
 }
-$response = Invoke-RestMethod -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers $headers -Body $body
-$response.choices[0].message.content
+$bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+$webResponse = Invoke-WebRequest -Uri "https://api.openai.com/v1/chat/completions" -Method Post -Headers $headers -Body $bodyBytes -UseBasicParsing
+$stream = $webResponse.RawContentStream
+$stream.Position = 0
+$reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+$json = $reader.ReadToEnd()
+$response = $json | ConvertFrom-Json
+$content = $response.choices[0].message.content
+[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($content))
 """.strip()
 
     result = subprocess.run(
@@ -329,7 +337,7 @@ $response.choices[0].message.content
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "PowerShell OpenAI request failed.")
-    return result.stdout.strip()
+    return base64.b64decode(result.stdout.strip()).decode("utf-8")
 
 
 def call_openai_chat(client, model: str, messages: list[dict], temperature: float = 0.2) -> str:
