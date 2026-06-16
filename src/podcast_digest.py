@@ -28,6 +28,8 @@ DATA_DIR = ROOT / "data"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
 DEFAULT_SEGMENT_SECONDS = 600
+DEFAULT_AUDIO_BITRATE = "48k"
+DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -270,9 +272,9 @@ def split_audio_if_needed(audio_path: Path, max_mb: int, segment_dir: Path | Non
             "-ac",
             "1",
             "-ar",
-            "16000",
+            os.getenv("AUDIO_SAMPLE_RATE", DEFAULT_AUDIO_SAMPLE_RATE),
             "-b:a",
-            "48k",
+            os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE),
             "-f",
             "segment",
             "-segment_time",
@@ -287,6 +289,34 @@ def split_audio_if_needed(audio_path: Path, max_mb: int, segment_dir: Path | Non
     if any(part.stat().st_size > max_bytes for part in parts):
         raise RuntimeError(f"Some audio segments are still larger than {max_mb} MB.")
     return parts
+
+
+def compress_audio(input_path: Path, output_path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found. Install it, set FFMPEG_PATH, or install imageio-ffmpeg.")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
+    sample_rate = os.getenv("AUDIO_SAMPLE_RATE", DEFAULT_AUDIO_SAMPLE_RATE)
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(input_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        sample_rate,
+        "-b:a",
+        bitrate,
+        str(output_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed to compress audio: {result.stderr.strip()}")
+    return output_path
 
 
 def print_ffmpeg_status() -> int:
@@ -316,6 +346,21 @@ def split_audio_command(audio_path: Path, max_mb: int) -> int:
     return 0
 
 
+def compress_audio_command(audio_path: Path) -> int:
+    if not audio_path.exists():
+        raise RuntimeError(f"Audio file not found: {audio_path}")
+
+    output_path = DATA_DIR / "audio_compressed" / f"{audio_path.stem}-mono-{os.getenv('AUDIO_BITRATE', DEFAULT_AUDIO_BITRATE)}.mp3"
+    compressed = compress_audio(audio_path, output_path)
+    original_mb = audio_path.stat().st_size / 1024 / 1024
+    compressed_mb = compressed.stat().st_size / 1024 / 1024
+    ratio = compressed_mb / original_mb if original_mb else 0
+    print(f"Compressed audio written to {compressed}")
+    print(f"Original: {original_mb:.2f} MB")
+    print(f"Compressed: {compressed_mb:.2f} MB ({ratio:.1%})")
+    return 0
+
+
 def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
     if not episode.audio_url:
         return ""
@@ -324,7 +369,9 @@ def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
     with tempfile.TemporaryDirectory(prefix="podcast_digest_") as temp:
         audio_path = Path(temp) / f"{safe_filename(episode.guid)}.mp3"
         download_audio(episode.audio_url, audio_path)
-        parts = split_audio_if_needed(audio_path, max_mb=max_mb)
+        compressed_path = Path(temp) / f"{safe_filename(episode.guid)}_compressed.mp3"
+        compress_audio(audio_path, compressed_path)
+        parts = split_audio_if_needed(compressed_path, max_mb=max_mb)
 
         transcripts: list[str] = []
         for index, part in enumerate(parts, start=1):
@@ -566,6 +613,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
+    parser.add_argument("--compress-audio", type=Path, help="Compress a local audio file for transcription.")
     return parser.parse_args()
 
 
@@ -585,6 +633,9 @@ def main() -> int:
     if args.split_audio:
         max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
         return split_audio_command(args.split_audio, max_mb=max_mb)
+
+    if args.compress_audio:
+        return compress_audio_command(args.compress_audio)
 
     config = load_json(args.config, default={})
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))

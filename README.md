@@ -86,10 +86,29 @@ data\digests\YYYY-MM-DD.txt
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --split-audio .\data\audio\gooaye-ep670.mp3
 ```
 
+壓縮已下載的音檔，預設轉成單聲道、16kHz、48kbps MP3：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --compress-audio .\data\audio\gooaye-ep670.mp3
+```
+
 切好的音檔會放在：
 
 ```text
 data\audio_segments\
+```
+
+壓縮後音檔會放在：
+
+```text
+data\audio_compressed\
+```
+
+可用 `.env` 調整：
+
+```text
+AUDIO_BITRATE=48k
+AUDIO_SAMPLE_RATE=16000
 ```
 
 ## Windows 每晚 21:30 排程
