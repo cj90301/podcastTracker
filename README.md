@@ -25,7 +25,20 @@ py -m venv .venv
 - `OPENAI_API_KEY`
 - Gmail SMTP 設定可以先不填；只有使用 `--send-email` 時才需要。
 
-4. 建議安裝 `ffmpeg` 並加入 PATH。Podcast 音檔常超過 OpenAI 單次上傳大小，程式會用 `ffmpeg` 自動切段。沒有 `ffmpeg` 時，短音檔仍可處理，長音檔會提示安裝。
+4. `requirements.txt` 會安裝 `imageio-ffmpeg`，提供 bundled ffmpeg。Podcast 音檔常超過 OpenAI 單次上傳大小，程式會用 `ffmpeg` 自動切段。
+
+如果你想改用獨立 portable ffmpeg，也可以用腳本把 ffmpeg 放在專案內：
+
+```powershell
+.\scripts\Install-PortableFFmpeg.ps1
+```
+
+程式會依序尋找：
+
+- `.env` 的 `FFMPEG_PATH`
+- `tools\ffmpeg\bin\ffmpeg.exe`
+- 系統 PATH 裡的 `ffmpeg`
+- `imageio-ffmpeg` bundled ffmpeg
 
 ## 試跑
 
@@ -57,6 +70,26 @@ data\digests\YYYY-MM-DD.txt
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --send-email
+```
+
+## ffmpeg 測試
+
+確認 ffmpeg 是否可用：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --check-ffmpeg
+```
+
+切分已下載的音檔：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --split-audio .\data\audio\gooaye-ep670.mp3
+```
+
+切好的音檔會放在：
+
+```text
+data\audio_segments\
 ```
 
 ## Windows 每晚 21:30 排程

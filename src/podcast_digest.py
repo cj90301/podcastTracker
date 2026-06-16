@@ -27,6 +27,7 @@ CONFIG_PATH = ROOT / "config" / "sources.json"
 DATA_DIR = ROOT / "data"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
+DEFAULT_SEGMENT_SECONDS = 600
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -194,10 +195,39 @@ def download_audio(url: str, target: Path) -> Path:
 
 
 def find_ffmpeg() -> str | None:
-    return shutil.which("ffmpeg")
+    configured = os.getenv("FFMPEG_PATH")
+    if configured:
+        configured_path = Path(configured)
+        if configured_path.exists():
+            return str(configured_path)
+        resolved = shutil.which(configured)
+        if resolved:
+            return resolved
+
+    local_ffmpeg = ROOT / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe"
+    if local_ffmpeg.exists():
+        return str(local_ffmpeg)
+
+    path_ffmpeg = shutil.which("ffmpeg")
+    if path_ffmpeg:
+        return path_ffmpeg
+
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
 
 
-def split_audio_if_needed(audio_path: Path, max_mb: int) -> list[Path]:
+def get_ffmpeg_version(ffmpeg: str) -> str:
+    result = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "ffmpeg -version failed.")
+    return result.stdout.splitlines()[0] if result.stdout else ffmpeg
+
+
+def split_audio_if_needed(audio_path: Path, max_mb: int, segment_dir: Path | None = None) -> list[Path]:
     max_bytes = max_mb * 1024 * 1024
     if audio_path.stat().st_size <= max_bytes:
         return [audio_path]
@@ -205,10 +235,11 @@ def split_audio_if_needed(audio_path: Path, max_mb: int) -> list[Path]:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError(
-            f"{audio_path.name} is larger than {max_mb} MB. Install ffmpeg or set TRANSCRIBE_AUDIO=false."
+            f"{audio_path.name} is larger than {max_mb} MB. Install ffmpeg, set FFMPEG_PATH, "
+            "or set TRANSCRIBE_AUDIO=false."
         )
 
-    segment_dir = audio_path.parent / "segments"
+    segment_dir = segment_dir or (audio_path.parent / "segments")
     segment_dir.mkdir(parents=True, exist_ok=True)
     pattern = str(segment_dir / "part_%03d.mp3")
     cmd = [
@@ -219,7 +250,7 @@ def split_audio_if_needed(audio_path: Path, max_mb: int) -> list[Path]:
         "-f",
         "segment",
         "-segment_time",
-        "600",
+        str(DEFAULT_SEGMENT_SECONDS),
         "-c",
         "copy",
         pattern,
@@ -245,7 +276,7 @@ def split_audio_if_needed(audio_path: Path, max_mb: int) -> list[Path]:
             "-f",
             "segment",
             "-segment_time",
-            "600",
+            str(DEFAULT_SEGMENT_SECONDS),
             pattern,
         ]
         result = subprocess.run(cmd, capture_output=True, text=True)
@@ -256,6 +287,33 @@ def split_audio_if_needed(audio_path: Path, max_mb: int) -> list[Path]:
     if any(part.stat().st_size > max_bytes for part in parts):
         raise RuntimeError(f"Some audio segments are still larger than {max_mb} MB.")
     return parts
+
+
+def print_ffmpeg_status() -> int:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        print("ffmpeg not found. Install it, place it at tools/ffmpeg/bin/ffmpeg.exe, or set FFMPEG_PATH.")
+        return 1
+
+    print(f"ffmpeg: {ffmpeg}")
+    print(get_ffmpeg_version(ffmpeg))
+    return 0
+
+
+def split_audio_command(audio_path: Path, max_mb: int) -> int:
+    if not audio_path.exists():
+        raise RuntimeError(f"Audio file not found: {audio_path}")
+
+    output_dir = DATA_DIR / "audio_segments" / audio_path.stem
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    parts = split_audio_if_needed(audio_path, max_mb=max_mb, segment_dir=output_dir)
+    print(f"Created {len(parts)} segment(s) in {output_dir}")
+    for part in parts:
+        print(f"- {part.name}: {part.stat().st_size / 1024 / 1024:.2f} MB")
+    return 0
 
 
 def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
@@ -506,6 +564,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Preview output without updating processed state.")
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
+    parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
+    parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
     return parser.parse_args()
 
 
@@ -518,6 +578,14 @@ def main() -> int:
         if (ROOT / ".env").exists():
             raise RuntimeError("python-dotenv is not installed. Run: python -m pip install -r requirements.txt")
     args = parse_args()
+
+    if args.check_ffmpeg:
+        return print_ffmpeg_status()
+
+    if args.split_audio:
+        max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
+        return split_audio_command(args.split_audio, max_mb=max_mb)
+
     config = load_json(args.config, default={})
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
     target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
