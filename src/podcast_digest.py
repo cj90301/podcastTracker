@@ -361,6 +361,63 @@ def compress_audio_command(audio_path: Path) -> int:
     return 0
 
 
+def analyze_audio_command(args: argparse.Namespace) -> int:
+    audio_path = args.analyze_audio
+    if not audio_path.exists():
+        raise RuntimeError(f"Audio file not found: {audio_path}")
+
+    try:
+        from openai import OpenAI
+    except ModuleNotFoundError as exc:
+        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+
+    client = OpenAI()
+    max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
+    transcript = transcribe_audio_file(client, audio_path, max_mb=max_mb)
+
+    episode = Episode(
+        source_name=args.audio_source,
+        title=args.audio_title or audio_path.stem,
+        guid=audio_path.stem,
+        link=args.audio_link or "",
+        pub_dt=datetime.now(ZoneInfo("Asia/Taipei")),
+        description="",
+        audio_url=None,
+        duration_seconds=None,
+    )
+    analysis = summarize_episode(client, episode, transcript)
+
+    transcript_path = DATA_DIR / "transcripts" / f"{audio_path.stem}.txt"
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
+    transcript_path.write_text(transcript, encoding="utf-8")
+
+    output_path = OUTPUT_DIR / f"{audio_path.stem}-analysis.txt"
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(analysis, encoding="utf-8")
+
+    print(f"Transcript written to {transcript_path}")
+    print(f"Analysis written to {output_path}")
+    return 0
+
+
+def transcribe_audio_file(client, audio_path: Path, max_mb: int) -> str:
+    model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
+    parts = split_audio_if_needed(audio_path, max_mb=max_mb)
+
+    transcripts: list[str] = []
+    for index, part in enumerate(parts, start=1):
+        print(f"  transcribing segment {index}/{len(parts)}: {part.name}")
+        with part.open("rb") as audio_file:
+            result = client.audio.transcriptions.create(
+                model=model,
+                file=audio_file,
+                language="zh",
+                response_format="text",
+            )
+        transcripts.append(str(result).strip())
+    return "\n\n".join(part for part in transcripts if part)
+
+
 def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
     if not episode.audio_url:
         return ""
@@ -470,7 +527,7 @@ def summarize_episode(client, episode: Episode, transcript: str) -> str:
         source_text = "(沒有可用文字稿或節目描述)"
 
     prompt = f"""
-你是台灣繁體中文財經研究助理。請根據 Podcast 文字稿或節目描述，輸出可放入每日 email digest 的摘要。
+你是台灣繁體中文財經研究助理。請根據 Podcast 文字稿或節目描述，輸出可放入每日 digest 的財經分析。
 
 要求：
 - 使用繁體中文。
@@ -479,25 +536,59 @@ def summarize_episode(client, episode: Episode, transcript: str) -> str:
 - 廣告、寒暄、無關閒聊請大幅濃縮或略過。
 - 不要提供個人化投資建議；可寫「可能影響」與「需追蹤」。
 - 若原文資訊不足，請明說，不要腦補。
+- 多空評價必須保守；沒有足夠證據時給「中性」。
 
 請用以下格式：
-### 一句話結論
-...
+## 一、整體方向：總經 / 大盤
 
 ### 重點摘要
-- ...
+-
 
-### 財經與產業影響
-- ...
+### 市場訊號
+- 總經：
+- 大盤：
+- 產業趨勢：
+- 市場情緒：
 
-### 事實 / 觀點 / 推測
+### 評價
+看多 / 看空 / 中性
+
+### 理由
+-
+
+### 信心程度
+高 / 中 / 低
+
+## 二、個股
+
+### 個股清單
+- 公司/標的：
+  - 事件：
+  - 可能影響：
+  - 利多因素：
+  - 利空因素：
+  - 待查證：
+  - 評價：看多 / 看空 / 中性
+  - 信心程度：高 / 中 / 低
+
+## 三、今日總結
+
+### 整體市場評價
+看多 / 看空 / 中性
+
+### 個股機會與風險
+- 看多：
+- 看空：
+- 中性：
+- 需追蹤：
+
+## 四、事實 / 觀點 / 推測
 - 事實：
 - 觀點：
 - 推測或待查：
 
-### 需追蹤
-- 公司/產業/政策/數據：
-- 後續觀察：
+## 五、風險與查證
+-
 
 Podcast：{episode.source_name}
 標題：{episode.title}
@@ -538,28 +629,48 @@ def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episo
 格式：
 # Podcast 財經摘要 - {target.isoformat()}
 
-## 今日最重要的 5 個訊號
-1. ...
+## 一、整體方向：總經 / 大盤
 
-## 跨節目共同訊號
-- ...
+### 重點摘要
+-
 
-## 逐集摘要
+### 市場訊號
+- 總經：
+- 大盤：
+- 產業趨勢：
+- 市場情緒：
+
+### 評價
+看多 / 看空 / 中性
+
+### 理由
+-
+
+## 二、個股
+
+### 看多
+-
+
+### 看空
+-
+
+### 中性
+-
+
+### 需追蹤
+-
+
+## 三、逐集摘要
 ### 節目名稱 - 標題
-- 一句話結論：
-- 財經重點：
-- 值得完整收聽：是/否，原因：
+- 整體方向：
+- 個股：
+- 評價：
 
-## 需追蹤清單
-- 公司：
-- 產業：
-- 政策/總經：
-- 數據或事件日期：
-
-## 風險與查證
+## 四、風險與查證
 - ...
 
 請避免投資建議口吻，改用「可能影響」、「需追蹤」、「待驗證」。
+多空評價必須保守；沒有足夠證據時給「中性」。
 
 素材：
 {chr(10).join(joined)}
@@ -614,6 +725,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
     parser.add_argument("--compress-audio", type=Path, help="Compress a local audio file for transcription.")
+    parser.add_argument("--analyze-audio", type=Path, help="Transcribe and analyze a local audio file.")
+    parser.add_argument("--audio-title", default="", help="Title used with --analyze-audio.")
+    parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
+    parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
     return parser.parse_args()
 
 
@@ -636,6 +751,9 @@ def main() -> int:
 
     if args.compress_audio:
         return compress_audio_command(args.compress_audio)
+
+    if args.analyze_audio:
+        return analyze_audio_command(args)
 
     config = load_json(args.config, default={})
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
