@@ -1,0 +1,545 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import smtplib
+import subprocess
+import sys
+import tempfile
+import textwrap
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
+from html import unescape
+from html.parser import HTMLParser
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / "config" / "sources.json"
+DATA_DIR = ROOT / "data"
+STATE_PATH = DATA_DIR / "state.json"
+OUTPUT_DIR = DATA_DIR / "digests"
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
+
+NS = {
+    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
+    "content": "http://purl.org/rss/1.0/modules/content/",
+}
+
+
+class HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.parts.append(data.strip())
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"p", "br", "li", "div"}:
+            self.parts.append("\n")
+
+    def text(self) -> str:
+        return normalize_text(" ".join(self.parts))
+
+
+@dataclass
+class Episode:
+    source_name: str
+    title: str
+    guid: str
+    link: str
+    pub_dt: datetime
+    description: str
+    audio_url: str | None
+    duration_seconds: int | None
+
+    @property
+    def key(self) -> str:
+        return f"{self.source_name}:{self.guid}"
+
+
+def normalize_text(value: str) -> str:
+    value = unescape(value or "")
+    value = re.sub(r"<[^>]+>", " ", value)
+    value = re.sub(r"[ \t\r\f\v]+", " ", value)
+    value = re.sub(r"\n\s+", "\n", value)
+    value = re.sub(r"\n{3,}", "\n\n", value)
+    return value.strip()
+
+
+def html_to_text(value: str) -> str:
+    parser = HTMLTextExtractor()
+    parser.feed(value or "")
+    text = parser.text()
+    return text if text else normalize_text(value)
+
+
+def get_text(parent: ET.Element, tag: str, default: str = "") -> str:
+    node = parent.find(tag)
+    return normalize_text(node.text if node is not None and node.text else default)
+
+
+def get_namespaced_text(parent: ET.Element, path: str, default: str = "") -> str:
+    node = parent.find(path, NS)
+    return normalize_text(node.text if node is not None and node.text else default)
+
+
+def parse_duration(value: str) -> int | None:
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    parts = value.split(":")
+    if not all(part.isdigit() for part in parts):
+        return None
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def fetch_url(url: str) -> bytes:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "podcast-digest/0.1 (+local personal automation)",
+            "Accept": "application/rss+xml, application/xml, text/xml, */*",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=45) as response:
+        return response.read()
+
+
+def parse_rss(source: dict, tz: ZoneInfo) -> list[Episode]:
+    xml_bytes = fetch_url(source["url"])
+    root = ET.fromstring(xml_bytes)
+    channel = root.find("channel")
+    if channel is None:
+        raise ValueError(f"RSS channel not found: {source['name']}")
+
+    episodes: list[Episode] = []
+    for item in channel.findall("item"):
+        title = get_text(item, "title", "(untitled)")
+        guid = get_text(item, "guid", get_text(item, "link", title))
+        link = get_text(item, "link")
+        pub_text = get_text(item, "pubDate")
+        if not pub_text:
+            continue
+
+        pub_dt = parsedate_to_datetime(pub_text)
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        pub_dt = pub_dt.astimezone(tz)
+
+        encoded = get_namespaced_text(item, "content:encoded")
+        description = encoded or get_text(item, "description")
+        description = html_to_text(description)
+
+        enclosure = item.find("enclosure")
+        audio_url = enclosure.attrib.get("url") if enclosure is not None else None
+        duration = parse_duration(get_namespaced_text(item, "itunes:duration"))
+
+        episodes.append(
+            Episode(
+                source_name=source["name"],
+                title=title,
+                guid=guid,
+                link=link,
+                pub_dt=pub_dt,
+                description=description,
+                audio_url=audio_url,
+                duration_seconds=duration,
+            )
+        )
+    return episodes
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def selected_dates(target: date, lookback_days: int) -> set[date]:
+    return {target - timedelta(days=offset) for offset in range(lookback_days + 1)}
+
+
+def download_audio(url: str, target: Path) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    request = urllib.request.Request(url, headers={"User-Agent": "podcast-digest/0.1"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        with target.open("wb") as file:
+            shutil.copyfileobj(response, file)
+    return target
+
+
+def find_ffmpeg() -> str | None:
+    return shutil.which("ffmpeg")
+
+
+def split_audio_if_needed(audio_path: Path, max_mb: int) -> list[Path]:
+    max_bytes = max_mb * 1024 * 1024
+    if audio_path.stat().st_size <= max_bytes:
+        return [audio_path]
+
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError(
+            f"{audio_path.name} is larger than {max_mb} MB. Install ffmpeg or set TRANSCRIBE_AUDIO=false."
+        )
+
+    segment_dir = audio_path.parent / "segments"
+    segment_dir.mkdir(parents=True, exist_ok=True)
+    pattern = str(segment_dir / "part_%03d.mp3")
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(audio_path),
+        "-f",
+        "segment",
+        "-segment_time",
+        "600",
+        "-c",
+        "copy",
+        pattern,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    parts = sorted(segment_dir.glob("part_*.mp3"))
+
+    if result.returncode != 0 or not parts or any(part.stat().st_size > max_bytes for part in parts):
+        for part in parts:
+            part.unlink(missing_ok=True)
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(audio_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-b:a",
+            "48k",
+            "-f",
+            "segment",
+            "-segment_time",
+            "600",
+            pattern,
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        parts = sorted(segment_dir.glob("part_*.mp3"))
+
+    if result.returncode != 0 or not parts:
+        raise RuntimeError(f"ffmpeg failed to split audio: {result.stderr.strip()}")
+    if any(part.stat().st_size > max_bytes for part in parts):
+        raise RuntimeError(f"Some audio segments are still larger than {max_mb} MB.")
+    return parts
+
+
+def transcribe_episode(client, episode: Episode, max_mb: int) -> str:
+    if not episode.audio_url:
+        return ""
+
+    model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
+    with tempfile.TemporaryDirectory(prefix="podcast_digest_") as temp:
+        audio_path = Path(temp) / f"{safe_filename(episode.guid)}.mp3"
+        download_audio(episode.audio_url, audio_path)
+        parts = split_audio_if_needed(audio_path, max_mb=max_mb)
+
+        transcripts: list[str] = []
+        for index, part in enumerate(parts, start=1):
+            print(f"  transcribing segment {index}/{len(parts)}: {part.name}")
+            with part.open("rb") as audio_file:
+                result = client.audio.transcriptions.create(
+                    model=model,
+                    file=audio_file,
+                    language="zh",
+                    response_format="text",
+                )
+            transcripts.append(str(result).strip())
+    return "\n\n".join(part for part in transcripts if part)
+
+
+def safe_filename(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)[:80] or "episode"
+
+
+def sanitize_error(exc: Exception) -> str:
+    message = str(exc)
+    if "Incorrect API key provided" in message or "invalid_api_key" in message:
+        return "OpenAI API key invalid. Please update OPENAI_API_KEY in .env."
+    return message
+
+
+def summarize_episode(client, episode: Episode, transcript: str) -> str:
+    model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
+    source_text = transcript.strip() if transcript.strip() else episode.description
+    if not source_text:
+        source_text = "(沒有可用文字稿或節目描述)"
+
+    prompt = f"""
+你是台灣繁體中文財經研究助理。請根據 Podcast 文字稿或節目描述，輸出可放入每日 email digest 的摘要。
+
+要求：
+- 使用繁體中文。
+- 區分「事實」、「主持人/來賓觀點」、「推測或需要查證」。
+- 聚焦財經、投資、產業、總經、政策、公司與市場情緒。
+- 廣告、寒暄、無關閒聊請大幅濃縮或略過。
+- 不要提供個人化投資建議；可寫「可能影響」與「需追蹤」。
+- 若原文資訊不足，請明說，不要腦補。
+
+請用以下格式：
+### 一句話結論
+...
+
+### 重點摘要
+- ...
+
+### 財經與產業影響
+- ...
+
+### 事實 / 觀點 / 推測
+- 事實：
+- 觀點：
+- 推測或待查：
+
+### 需追蹤
+- 公司/產業/政策/數據：
+- 後續觀察：
+
+Podcast：{episode.source_name}
+標題：{episode.title}
+發布時間：{episode.pub_dt.isoformat()}
+連結：{episode.link}
+
+文字內容：
+{source_text[:90000]}
+""".strip()
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": "你是嚴謹、克制、重視可查證性的繁體中文財經分析助理。"},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.2,
+    )
+    return response.choices[0].message.content or ""
+
+
+def build_daily_digest(client, target: date, episode_summaries: list[tuple[Episode, str]]) -> str:
+    if not episode_summaries:
+        return f"# Podcast 財經摘要 - {target.isoformat()}\n\n今天沒有偵測到新集數。"
+
+    joined = []
+    for episode, summary in episode_summaries:
+        joined.append(
+            f"## {episode.source_name} - {episode.title}\n"
+            f"發布：{episode.pub_dt.strftime('%Y-%m-%d %H:%M')}\n"
+            f"連結：{episode.link}\n\n{summary}"
+        )
+
+    model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
+    prompt = f"""
+請把以下多集 Podcast 摘要整合成一封 5 到 15 分鐘可讀完的每日財經 digest。
+
+格式：
+# Podcast 財經摘要 - {target.isoformat()}
+
+## 今日最重要的 5 個訊號
+1. ...
+
+## 跨節目共同訊號
+- ...
+
+## 逐集摘要
+### 節目名稱 - 標題
+- 一句話結論：
+- 財經重點：
+- 值得完整收聽：是/否，原因：
+
+## 需追蹤清單
+- 公司：
+- 產業：
+- 政策/總經：
+- 數據或事件日期：
+
+## 風險與查證
+- ...
+
+請避免投資建議口吻，改用「可能影響」、「需追蹤」、「待驗證」。
+
+素材：
+{chr(10).join(joined)}
+""".strip()
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": "你是嚴謹的繁體中文財經編輯，擅長把長音訊整理成高訊號每日摘要。"},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.2,
+    )
+    return response.choices[0].message.content or ""
+
+
+def send_email(config: dict, subject: str, body: str) -> None:
+    host = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    port = int(os.getenv("SMTP_PORT", "465"))
+    user = os.getenv("SMTP_USER")
+    password = os.getenv("SMTP_PASSWORD")
+    sender = os.getenv("MAIL_FROM") or user
+    recipient = config["email"]["recipient"]
+
+    missing = [name for name, value in {
+        "SMTP_USER": user,
+        "SMTP_PASSWORD": password,
+        "MAIL_FROM/SMTP_USER": sender,
+    }.items() if not value]
+    if missing:
+        raise RuntimeError(f"Missing email settings: {', '.join(missing)}")
+
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(body)
+
+    with smtplib.SMTP_SSL(host, port) as smtp:
+        smtp.login(user, password)
+        smtp.send_message(message)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Create a daily finance podcast digest.")
+    parser.add_argument("--config", type=Path, default=CONFIG_PATH)
+    parser.add_argument("--date", help="Target local date, YYYY-MM-DD. Defaults to today.")
+    parser.add_argument("--lookback-days", type=int, default=0)
+    parser.add_argument("--dry-run", action="store_true", help="Preview output without updating processed state.")
+    parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
+    parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
+    return parser.parse_args()
+
+
+def main() -> int:
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(ROOT / ".env")
+    except ModuleNotFoundError:
+        if (ROOT / ".env").exists():
+            raise RuntimeError("python-dotenv is not installed. Run: python -m pip install -r requirements.txt")
+    args = parse_args()
+    config = load_json(args.config, default={})
+    tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
+    target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
+    dates = selected_dates(target, args.lookback_days)
+    send_empty = os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
+    transcribe_audio = os.getenv("TRANSCRIBE_AUDIO", "true").lower() == "true"
+    max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    state = load_json(STATE_PATH, default={"processed": {}})
+    processed = state.setdefault("processed", {})
+
+    print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
+    episodes: list[Episode] = []
+    for source in config.get("sources", []):
+        if source.get("type") != "podcast_rss":
+            print(f"Skipping unsupported source: {source.get('name')}")
+            continue
+        print(f"Fetching {source['name']}")
+        source_episodes = parse_rss(source, tz)
+        for episode in source_episodes:
+            if episode.pub_dt.date() in dates:
+                episodes.append(episode)
+
+    episodes.sort(key=lambda item: item.pub_dt)
+    pending = [episode for episode in episodes if args.force or episode.key not in processed]
+
+    print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
+    if not pending and not send_empty:
+        print("No pending episodes. Skipping output.")
+        return 0
+
+    try:
+        from openai import OpenAI
+    except ModuleNotFoundError as exc:
+        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+
+    client = OpenAI()
+    episode_summaries: list[tuple[Episode, str]] = []
+    errors: list[str] = []
+
+    for episode in pending:
+        print(f"Processing {episode.source_name}: {episode.title}")
+        try:
+            transcript = ""
+            if transcribe_audio and episode.audio_url:
+                transcript = transcribe_episode(client, episode, max_mb=max_mb)
+            summary = summarize_episode(client, episode, transcript)
+            episode_summaries.append((episode, summary))
+
+            if not args.dry_run:
+                processed[episode.key] = {
+                    "source": episode.source_name,
+                    "title": episode.title,
+                    "guid": episode.guid,
+                    "pub_dt": episode.pub_dt.isoformat(),
+                    "processed_at": datetime.now(tz).isoformat(),
+                }
+        except Exception as exc:  # Keep the digest running even if one episode fails.
+            errors.append(f"{episode.source_name} - {episode.title}: {sanitize_error(exc)}")
+            print(f"ERROR: {errors[-1]}", file=sys.stderr)
+
+    if episode_summaries:
+        digest = build_daily_digest(client, target, episode_summaries)
+    else:
+        digest = f"# Podcast 財經摘要 - {target.isoformat()}\n\n偵測到 {len(pending)} 集待處理，但沒有成功產生摘要。"
+    if errors:
+        digest += "\n\n## 處理錯誤\n" + "\n".join(f"- {error}" for error in errors)
+
+    output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
+    output_path.write_text(digest, encoding="utf-8")
+
+    subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} {target.isoformat()}"
+    if args.dry_run:
+        print("\n--- DRY RUN DIGEST ---\n")
+        print(textwrap.shorten(digest.replace("\n", " "), width=2000, placeholder=" ..."))
+        print(f"\nDigest written to {output_path}")
+        return 0
+
+    if args.send_email:
+        send_email(config, subject, digest)
+        print(f"Email sent to {config['email']['recipient']}")
+
+    save_json(STATE_PATH, state)
+    print(f"Digest written to {output_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

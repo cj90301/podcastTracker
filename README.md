@@ -1,0 +1,83 @@
+# Podcast 財經摘要 MVP
+
+本機每天讀取指定 Podcast RSS，找出台灣時間當天發布的新集數，下載音檔轉錄，用 OpenAI 產生財經摘要，先輸出為 UTF-8 `.txt` 檔。寄信功能已保留，但只有加上 `--send-email` 才會寄出。
+
+## 目前試行頻道
+
+- Gooaye 股癌
+- 韭菜畢業班
+- 定錨產業筆記-科技產業趨勢領航者
+
+設定檔在 `config/sources.json`，之後新增頻道只要加 RSS source。
+
+## 安裝
+
+1. 安裝 Python 3.11 或更新版本。
+2. 在此資料夾建立虛擬環境並安裝套件：
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+3. 複製 `.env.example` 為 `.env`，填入：
+
+- `OPENAI_API_KEY`
+- Gmail SMTP 設定可以先不填；只有使用 `--send-email` 時才需要。
+
+4. 建議安裝 `ffmpeg` 並加入 PATH。Podcast 音檔常超過 OpenAI 單次上傳大小，程式會用 `ffmpeg` 自動切段。沒有 `ffmpeg` 時，短音檔仍可處理，長音檔會提示安裝。
+
+## 試跑
+
+抓今天的新集，產生 UTF-8 txt，不寄信：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py
+```
+
+輸出位置：
+
+```text
+data\digests\YYYY-MM-DD.txt
+```
+
+先不更新已處理狀態，只看流程與輸出：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --dry-run
+```
+
+回看最近 7 天，用於第一次測試：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --lookback-days 7 --dry-run
+```
+
+真的要寄 email 時才加：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --send-email
+```
+
+## Windows 每晚 21:30 排程
+
+用內建腳本註冊工作排程器：
+
+```powershell
+.\scripts\Register-PodcastDigestTask.ps1
+```
+
+或手動建立：
+
+- 觸發程序：每天 21:30
+- 動作：啟動程式
+- 程式或指令碼：`D:\Development\Python workspace\syncDoc\.venv\Scripts\python.exe`
+- 新增引數：`D:\Development\Python workspace\syncDoc\src\podcast_digest.py`
+- 起始位置：`D:\Development\Python workspace\syncDoc`
+
+## 成本控制
+
+- 已處理過的 `guid` 會記錄在 `data/state.json`，避免重複轉錄。
+- 音檔不會永久保存，只在暫存資料夾處理。
+- 若想先只用節目描述測摘要，把 `.env` 的 `TRANSCRIBE_AUDIO=false`。
+- 模型可調整：`OPENAI_TRANSCRIBE_MODEL`、`OPENAI_SUMMARY_MODEL`。

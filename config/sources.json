@@ -1,0 +1,24 @@
+{
+  "timezone": "Asia/Taipei",
+  "email": {
+    "recipient": "cj90301@gmail.com",
+    "subject_prefix": "[Podcast 財經摘要]"
+  },
+  "sources": [
+    {
+      "name": "Gooaye 股癌",
+      "type": "podcast_rss",
+      "url": "https://feeds.soundon.fm/podcasts/954689a5-3096-43a4-a80b-7810b219cef3.xml"
+    },
+    {
+      "name": "韭菜畢業班",
+      "type": "podcast_rss",
+      "url": "https://feeds.soundon.fm/podcasts/70907bd6-d0ae-4b64-bc38-2bf48ae4fc36.xml"
+    },
+    {
+      "name": "定錨產業筆記-科技產業趨勢領航者",
+      "type": "podcast_rss",
+      "url": "https://feeds.soundon.fm/podcasts/06e16cf5-5b45-4863-bcdf-9343aa584f73.xml"
+    }
+  ]
+}
