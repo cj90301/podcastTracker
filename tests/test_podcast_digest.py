@@ -109,6 +109,51 @@ def test_build_daily_digest_always_appends_episode_links(monkeypatch):
     assert "Good Feed - No Link Episode: 原始連結未提供" in digest
 
 
+def test_summarize_episode_prompt_separates_themes_companies_and_other(monkeypatch):
+    captured = {}
+
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+        captured["prompt"] = messages[1]["content"]
+        return "analysis"
+
+    monkeypatch.setattr(pd, "call_openai_chat", fake_call_openai_chat)
+
+    result = pd.summarize_episode(
+        object(),
+        sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17"),
+        "transcript",
+    )
+
+    prompt = captured["prompt"]
+    assert result == "analysis"
+    assert "## 四、題材" in prompt
+    assert "排除單一個股或單一公司" in prompt
+    assert "## 五、公司" in prompt
+    assert "每一家公司都必須在「公司」中獨立一個小節" in prompt
+    assert "只列出節目內花最多時間討論、且仍值得保留的 1 至最多 3 項" in prompt
+    assert "排除金融、投資、廣告" in prompt
+
+
+def test_daily_digest_prompt_keeps_theme_and_company_sections(monkeypatch):
+    captured = {}
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+        captured["prompt"] = messages[1]["content"]
+        return "# Digest"
+
+    monkeypatch.setattr(pd, "call_openai_chat", fake_call_openai_chat)
+
+    pd.build_daily_digest(object(), episode.pub_dt.date(), [(episode, "summary")])
+
+    prompt = captured["prompt"]
+    assert "## 二、題材" in prompt
+    assert "排除單一公司" in prompt
+    assert "## 三、公司" in prompt
+    assert "節目提到的公司需各自獨立整理" in prompt
+    assert "只列出所有素材中花最多時間討論、且仍值得保留的 1 至最多 3 項" in prompt
+
+
 def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
