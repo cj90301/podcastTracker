@@ -1,108 +1,153 @@
 # Podcast Digest Roadmap
 
-## Stage 1: 驗證最小可行性
+## 成功標準
 
-目標是先證明完整流程可跑通：從 RSS 取得節目、處理音檔、交給 AI 分析，最後產出可閱讀的中文 TXT。
+主線成功標準是「每天自動寄出 Podcast 財經摘要 email」。NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞每日寄信主線。
+
+每日 email 使用純文字 Markdown，不附檔。開頭需有 5 行以內總覽，至少包含成功摘要數、無新集數頻道數、失敗需確認數、預估總成本與整體狀態。
+
+## Stage 0: 文件與環境清理
+
+目標是讓專案可重複安裝、試跑與交接。
 
 ### 工作項目
 
-- 選擇 1 到 3 個目標 Podcast 頻道，透過 RSS 取得最新節目資訊。
-- 從 RSS enclosure 取得音檔 URL，下載音檔到本機暫存位置。
-- 使用 ffmpeg 將音檔壓縮成適合上傳與轉錄的格式。
-- 將音檔上傳給 AI model，產生中文分析結果。
-- 將分析結果寫入 UTF-8 TXT 檔。
-- 依據音檔大小、壓縮後大小、轉錄 token 或 API usage，估算單集分析成本。
+- 確認 README、roadmap、status 文件皆使用 UTF-8，且沒有舊專案名稱或舊絕對路徑。
+- 補齊 `.env.example`、ffmpeg、OpenAI key、Gmail SMTP 與成本估算設定說明。
+- 確認 README 主要指令使用 `.\.venv\Scripts\python.exe`，不依賴全域 `py` 或 `python`。
+- 建立 smoke test 指令，例如 config 解析、CLI help、ffmpeg 檢查與 dry-run。
 
 ### 驗收標準
 
-- 能指定日期或抓取最新集數，並成功取得 1 到 3 個頻道的節目。
-- 至少一集節目能完成「下載、壓縮、AI 分析、輸出 TXT」完整流程。
-- 輸出的 TXT 檔可用一般文字編輯器正常讀取中文。
-- 執行結果能顯示或記錄每集的成本估算。
+- 新使用者可照 README 建立環境並執行 Stage 1 試跑。
+- 文件沒有舊名稱或硬編的個人絕對路徑。
+- 設定檔可被 Python 正常解析。
 
-### 預期產出
+## Stage 1: 單集與每日 Digest 穩定產出
 
-- `data/digests/YYYY-MM-DD.txt`: 每日 Podcast 分析結果。
-- 成本估算紀錄，至少包含音檔大小、壓縮後大小、使用模型與預估費用。
+目標是證明從 RSS 到 digest TXT、成本 JSON、state 的基本流程可穩定運作。
 
-## Stage 2: 增加追蹤頻道數量與優化分析結果
+### 工作項目
 
-目標是從 MVP 擴展成可長期使用的個人資訊整理工具，並找出品質與成本最平衡的 AI 分析方式。
+- 從 1 到 3 個 Podcast RSS 取得節目、下載音檔、壓縮、轉錄與摘要。
+- 每集摘要需保留原始 episode link；若 RSS 未提供，需標示「原始連結：未提供」。
+- 輸出 UTF-8 digest TXT 與 `data/costs/*.json`。
+- `--dry-run` 不更新 `data/state.json`。
+- 成本 JSON 記錄模型、token usage、音檔資訊與預估費用。
+
+### 驗收標準
+
+- 單集最新 episode 與每日流程都可重複執行。
+- 輸出的 TXT 可正常讀取中文。
+- `--dry-run` 不寫 state，並可預覽 digest。
+- 成本估算可人工抽查欄位合理性。
+
+## Stage 1.8: Reliability Gate
+
+目標是在進入每日寄信與擴頻道前，先把失敗邊界、狀態紀錄與可觀測性補齊。
+
+### 工作項目
+
+- 建立 `data/logs/`，記錄 RSS 抓取、下載、壓縮、轉錄、摘要、成本、寄信與錯誤。
+- 加入 config validation，檢查 JSON 格式、source name 不重複、RSS URL 不空，以及 `enabled`、`category`、`priority` 的預設行為。
+- 部分 RSS 或 episode 失敗時不中斷整批流程。
+- 音檔不存在但有 RSS description 時，用 description 產生摘要並標示「未轉錄，僅依 RSS description 摘要」。
+- 轉錄失敗且 description 可用時，fallback 到 description 摘要，並標示「轉錄失敗，改用 RSS description 摘要」。
+- 若轉錄失敗且 description 不可用，列入「失敗需人工確認」，不寫入 state。
+- `data/state.json` 記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`；email 未成功寄出時不得寫入 state。
+- `--force` 可把 `description_fallback` 摘要升級成完整 `transcript` 摘要，並重新寄出。
+
+### 驗收標準
+
+- 每次執行都有 log file。
+- 單一 source/episode 失敗不影響其他成功項目。
+- `--dry-run --send-email` 只模擬 recipient、subject、body，不連 SMTP、不寫 state。
+- email 成功寄出後才更新 state。
+
+## Stage 2: 每日 Email 交付主線
+
+目標是每天都寄出一封純文字 Markdown 狀態報告與摘要。
+
+### 工作項目
+
+- 沒有新集數時也寄 email，列出所有追蹤頻道並標示沒有新集數。
+- 部分失敗時也寄 email，內容分為「成功摘要」、「無新集數」、「失敗需人工確認」。
+- email 總覽顯示當日處理集數、預估總成本與整體狀態。
+- 成功摘要區顯示每集成本小計；token、模型、音檔大小等細節保留在 `data/costs/*.json`。
+- 不設 episode 處理上限，但支援警示門檻，例如 `COST_WARNING_USD`、`EPISODE_WARNING_COUNT`。
+- 超過警示門檻時照常處理與寄信，但 email 總覽需標示成本偏高或集數偏多。
+
+### 驗收標準
+
+- 每日 email 必定寄出，除非 SMTP 本身失敗。
+- 空摘要 email 可供人工確認所有追蹤頻道都已檢查。
+- email 失敗時不更新 `data/state.json`，下次排程可重新處理。
+- email 使用純文字 Markdown，不附 digest、transcript、cost JSON 或音檔。
+
+## Stage 3: Windows 排程與 7 天驗收
+
+目標是讓每日寄信流程在本機自動穩定運作。
+
+### 工作項目
+
+- 使用 `scripts/Register-PodcastDigestTask.ps1` 設定 Windows Task Scheduler。
+- 確認排程使用正確 working directory、Python path 與 `.env`。
+- 每天執行結果需有 log 可查。
+
+### 驗收標準
+
+- 連續 7 天每日收到 email。
+- email 可包含正常摘要、無新集數報告或部分失敗報告。
+- 7 天內若 SMTP 失敗、排程未啟動、state 誤更新或無 email，Stage 3 不算完成。
+
+## Stage 4: 擴頻道與 Prompt/Model 評測
+
+目標是在每日交付穩定後，擴充追蹤範圍並改善摘要品質與成本。
 
 ### 工作項目
 
 - 將追蹤頻道數量增加至 5 到 10 個。
-- 整理頻道設定，讓新增、停用、調整來源更容易。
-- 優化分析 prompt，讓結果更穩定、可比較、適合快速閱讀。
-- 測試不同轉錄與分析 model，找出 CP 值最佳組合。
-- 針對不同 Podcast 類型調整摘要格式，例如財經、科技、投資、訪談。
-- 加入失敗處理，避免單一節目失敗導致整批 digest 中斷。
+- 優化 source 設定，支援停用、分類與優先順序。
+- 建立 prompt version，例如 `finance-v1`、`finance-v2`。
+- 比較 2 到 3 組轉錄與分析 model，記錄品質、速度與成本。
 
 ### 驗收標準
 
-- 能穩定處理 5 到 10 個 RSS 頻道。
+- 所有啟用 RSS source 都能通過 validation。
 - 摘要格式固定，包含重點、風險、可行動資訊與原始連結。
-- 至少比較 2 到 3 組 model 或 prompt 設定，並記錄品質與成本差異。
-- 單一頻道或單集失敗時，其他節目仍可完成輸出。
+- 文件中有推薦 prompt/model 設定與原因。
 
-### 預期產出
+## Stage 5: Nice-to-Have
 
-- 更完整的 `config/sources.json` 頻道設定。
-- Prompt 版本紀錄與 model 成本比較。
-- 更穩定、可閱讀的中文 digest。
+### NotebookLM 精簡稿
 
-## Stage 3: 自動化執行
+- 新增 `--write-notebooklm` 或類似參數。
+- 輸出 `data/notebooklm/episode-title-clean-transcript.txt`。
+- 內容比完整逐字稿短，但保留主要脈絡、名詞、數字、案例與結論。
 
-目標是讓系統每天自動執行，並主動把結果寄出，不需要手動操作。
+### HTML Email 美化
 
-### 工作項目
+- 可選擇產出 HTML 格式 email，改善手機閱讀與視覺層級。
+- HTML email 不取代純文字 Markdown，先作為可選輸出。
 
-- 設定 Windows 排程，每天固定時間執行 digest 程式。
-- 設定 `.env` 中的 Gmail SMTP 或其他寄信服務。
-- 執行完成後，將 digest 內容寄到指定 email。
-- 記錄已處理過的節目，避免重複分析同一集。
-- 加入基本執行 log，方便排查排程或 API 錯誤。
+### 音檔清理
 
-### 驗收標準
+- 原始音檔、壓縮音檔與音檔切段先保留 30 天。
+- 轉錄稿、digest、cost JSON、NotebookLM 精簡稿長期保留。
+- 先提供手動清理命令，不預設加入每日排程：
 
-- 排程能在指定時間自動啟動。
-- 每天成功產生 digest TXT。
-- 有新內容時能寄出 email。
-- 無新內容或處理失敗時，有明確 log 或錯誤訊息可查。
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --cleanup-audio --older-than-days 30 --dry-run
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --cleanup-audio --older-than-days 30 --confirm
+```
 
-### 預期產出
+## 測試與驗證項目
 
-- Windows Scheduled Task 設定。
-- 每日 email digest。
-- `data/state.json`: 已處理節目紀錄。
-- 執行 log 或錯誤紀錄。
-
-## 額外項目: NotebookLM 精簡文字稿
-
-目標是產生一份比完整逐字稿短、但比 digest 更接近原始內容的文字稿，方便後續餵給 NotebookLM 使用。
-
-### 工作項目
-
-- 將音檔轉錄結果整理成精簡文字稿。
-- 移除口頭禪、重複語句、無資訊量片段。
-- 保留重要脈絡、名詞、數字、案例與結論。
-- 將精簡文字稿另存為 UTF-8 TXT。
-- 可選擇依頻道、日期或單集分檔。
-
-### 驗收標準
-
-- 每集節目可輸出一份 NotebookLM-friendly TXT。
-- 內容比完整逐字稿短，但仍保留主要討論脈絡。
-- 檔名能對應來源頻道、節目標題或日期。
-
-### 預期產出
-
-- `data/transcripts/YYYY-MM-DD/episode-title.txt`: 精簡文字稿。
-- 可直接匯入 NotebookLM 的中文文字素材。
-
-## 建議優先順序
-
-1. 先修正設定檔與中文編碼問題，確保 RSS 設定可被正常讀取。
-2. 完成 Stage 1 的單集完整流程與成本估算。
-3. 再擴充頻道數與 prompt 品質，避免太早自動化一個還不穩定的流程。
-4. 最後加入排程、email 與 NotebookLM 精簡稿輸出。
+- RSS parsing 測試。
+- config validation 測試。
+- `data/state.json` 去重與 delivery metadata 測試。
+- `--dry-run` 與 `--dry-run --send-email` 不寫 state、不寄信測試。
+- email mock 測試，包含空摘要、部分失敗、SMTP 失敗。
+- description fallback 與完全失敗不寫 state 測試。
+- cost JSON schema 與警示門檻測試。
+- 缺少 OpenAI key、SMTP 設定或 ffmpeg 時，錯誤訊息需清楚可行動。
