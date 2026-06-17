@@ -1,6 +1,6 @@
 param(
     [string]$Owner = "cj90301",
-    [string]$Repo = "syncDoc",
+    [string]$Repo = "podcastTracker",
     [string]$StatusPath = "PROJECT_STATUS.md",
     [int]$StartIssueNumber = 0,
     [switch]$SkipLabels,
