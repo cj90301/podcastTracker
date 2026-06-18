@@ -16,6 +16,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
+from html import unescape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -136,6 +137,13 @@ class ProcessingError:
     def format(self) -> str:
         episode = self.episode or "(no episode)"
         return f"{self.source} - {episode} [{self.stage}]: {self.reason}"
+
+
+@dataclass
+class EpisodeSummaryResult:
+    summary: str
+    summary_source: str
+    transcription_error: str | None = None
 
 
 class RunLogger:
@@ -1008,6 +1016,80 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
     )
 
 
+def has_usable_description(episode: Episode) -> bool:
+    return bool(normalize_text(episode.description))
+
+
+def label_description_summary(summary: str, summary_source: str, transcription_error: str | None = None) -> str:
+    if summary_source == "transcript":
+        return summary
+
+    label = "[description-only]" if summary_source == "description_only" else "[description-fallback]"
+    lines = [label]
+    if transcription_error:
+        lines.append(f"Transcription error: {transcription_error}")
+    lines.append(summary)
+    return "\n".join(lines)
+
+
+def summarize_episode_for_digest(
+    client,
+    episode: Episode,
+    *,
+    transcribe_audio: bool,
+    max_mb: int,
+    cost_tracker: CostTracker,
+    run_logger: RunLogger,
+) -> EpisodeSummaryResult:
+    transcript = ""
+    transcription_error = None
+    if transcribe_audio and episode.audio_url:
+        run_logger.log("transcription", "transcribing episode", source=episode.source_name, episode=episode.title)
+        try:
+            transcript = transcribe_episode(
+                client,
+                episode,
+                max_mb=max_mb,
+                cost_tracker=cost_tracker,
+                run_logger=run_logger,
+            )
+        except Exception as exc:
+            transcription_error = sanitize_error(exc)
+            run_logger.log(
+                "transcription",
+                "transcription failed; checking description fallback",
+                source=episode.source_name,
+                episode=episode.title,
+                error=transcription_error,
+            )
+
+    if transcript.strip():
+        summary_source = "transcript"
+    elif has_usable_description(episode):
+        summary_source = "description_fallback" if transcription_error else "description_only"
+    else:
+        if transcription_error:
+            raise RuntimeError(
+                f"Transcription failed ({transcription_error}) and no usable RSS description; "
+                "manual confirmation required."
+            )
+        raise RuntimeError("No transcript or usable RSS description; manual confirmation required.")
+
+    run_logger.log(
+        "summary",
+        "summarizing episode",
+        source=episode.source_name,
+        episode=episode.title,
+        summary_source=summary_source,
+    )
+    summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    return EpisodeSummaryResult(
+        summary=label_description_summary(summary, summary_source, transcription_error),
+        summary_source=summary_source,
+        transcription_error=transcription_error,
+    )
+
+
 def build_daily_digest(
     client,
     target: date,
@@ -1167,19 +1249,15 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             print(f"Processing {episode.source_name}: {episode.title}")
             run_logger.log("episode", "processing started", source=episode.source_name, episode=episode.title)
             try:
-                transcript = ""
-                if transcribe_audio and episode.audio_url:
-                    run_logger.log("transcription", "transcribing episode", source=episode.source_name, episode=episode.title)
-                    transcript = transcribe_episode(
-                        client,
-                        episode,
-                        max_mb=max_mb,
-                        cost_tracker=cost_tracker,
-                        run_logger=run_logger,
-                    )
-                run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
-                summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
-                episode_summaries.append((episode, summary))
+                result = summarize_episode_for_digest(
+                    client,
+                    episode,
+                    transcribe_audio=transcribe_audio,
+                    max_mb=max_mb,
+                    cost_tracker=cost_tracker,
+                    run_logger=run_logger,
+                )
+                episode_summaries.append((episode, result.summary))
 
                 if not args.dry_run:
                     processed[episode.key] = {
@@ -1188,7 +1266,10 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                         "guid": episode.guid,
                         "pub_dt": episode.pub_dt.isoformat(),
                         "processed_at": datetime.now(tz).isoformat(),
+                        "summary_source": result.summary_source,
                     }
+                    if result.transcription_error:
+                        processed[episode.key]["transcription_error"] = result.transcription_error
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
             except Exception as exc:  # Keep the digest running even if one episode fails.
                 error = ProcessingError(

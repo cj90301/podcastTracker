@@ -69,6 +69,11 @@ def fake_openai(monkeypatch):
     monkeypatch.setitem(sys.modules, "openai", module)
 
 
+@pytest.fixture(autouse=True)
+def use_example_prompts(monkeypatch):
+    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+
+
 def fake_transcription_client():
     return types.SimpleNamespace(
         audio=types.SimpleNamespace(
@@ -228,6 +233,134 @@ def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, 
     assert "[compression] compressing audio" in log_text
     assert "[compression] audio compressed" in log_text
     assert "[transcription] transcribing episode" in log_text
+
+
+def test_episode_without_audio_uses_description_only_summary(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Description Episode", "guid-description", "2026-06-17")
+    episode.audio_url = None
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    captured = {}
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+
+    def summarize_episode(client, episode, transcript, cost_tracker=None):
+        captured["transcript"] = transcript
+        return "description summary"
+
+    monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1],
+    )
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert captured["transcript"] == ""
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    entry = state["processed"]["Good Feed:guid-description"]
+    assert entry["summary_source"] == "description_only"
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "[description-only]" in digest
+    assert "description summary" in digest
+
+
+def test_transcription_failure_falls_back_to_description(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Fallback Episode", "guid-fallback", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    captured = {}
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+
+    def transcribe_episode(client, ep, max_mb, cost_tracker=None, run_logger=None):
+        raise RuntimeError("whisper exploded")
+
+    def summarize_episode(client, episode, transcript, cost_tracker=None):
+        captured["transcript"] = transcript
+        return "fallback summary"
+
+    monkeypatch.setattr(pd, "transcribe_episode", transcribe_episode)
+    monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1],
+    )
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert captured["transcript"] == ""
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    entry = state["processed"]["Good Feed:guid-fallback"]
+    assert entry["summary_source"] == "description_fallback"
+    assert entry["transcription_error"] == "whisper exploded"
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "[description-fallback]" in digest
+    assert "Transcription error: whisper exploded" in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["errors"] == []
+
+
+def test_episode_without_transcript_or_description_requires_manual_confirmation(
+    isolated_paths, fake_openai, monkeypatch
+):
+    failed = sample_episode("Good Feed", "Empty Episode", "guid-empty", "2026-06-17")
+    failed.audio_url = None
+    failed.description = ""
+    successful = sample_episode("Good Feed", "Successful Episode", "guid-success", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [failed, successful])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsummary")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert "Good Feed:guid-success" in state["processed"]
+    assert "Good Feed:guid-empty" not in state["processed"]
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "Good Feed - Empty Episode [episode]: No transcript or usable RSS description; manual confirmation required." in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["episodes_summarized"] == 1
+    assert cost["errors"][0]["episode"] == "Empty Episode"
+
+
+def test_transcription_failure_without_description_is_manual_failure(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Broken Audio Episode", "guid-broken-audio", "2026-06-17")
+    episode.description = ""
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+
+    def transcribe_episode(client, ep, max_mb, cost_tracker=None, run_logger=None):
+        raise RuntimeError("audio decode failed")
+
+    monkeypatch.setattr(pd, "transcribe_episode", transcribe_episode)
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert "Good Feed:guid-broken-audio" not in state["processed"]
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "audio decode failed" in digest
+    assert "manual confirmation required" in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["episodes_summarized"] == 0
+    assert cost["errors"][0]["reason"] == (
+        "Transcription failed (audio decode failed) and no usable RSS description; "
+        "manual confirmation required."
+    )
 
 
 def test_episode_failure_does_not_block_other_episode(isolated_paths, fake_openai, monkeypatch):
