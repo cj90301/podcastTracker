@@ -109,7 +109,7 @@ def test_build_daily_digest_always_appends_episode_links(monkeypatch):
     assert "Good Feed - No Link Episode: 原始連結未提供" in digest
 
 
-def test_summarize_episode_prompt_separates_themes_companies_and_other(monkeypatch):
+def test_summarize_episode_prompt_uses_investment_note_framework(monkeypatch):
     captured = {}
 
     def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
@@ -126,12 +126,15 @@ def test_summarize_episode_prompt_separates_themes_companies_and_other(monkeypat
 
     prompt = captured["prompt"]
     assert result == "analysis"
-    assert "## 四、題材" in prompt
-    assert "排除單一個股或單一公司" in prompt
-    assert "## 五、公司" in prompt
-    assert "每一家公司都必須在「公司」中獨立一個小節" in prompt
-    assert "只列出節目內花最多時間討論、且仍值得保留的 1 至最多 3 項" in prompt
-    assert "排除金融、投資、廣告" in prompt
+    assert "# Role" in prompt
+    assert "資深台股/美股投資人" in prompt
+    assert "題材與公司綁定" in prompt
+    assert "**🏷️ 標籤：**" in prompt
+    assert "### 1. 核心產業與題材觀察" in prompt
+    assert "### 3. 後續需追蹤的 Checkpoints 🎯" in prompt
+    assert "Podcast：Good Feed" in prompt
+    assert "標題：Episode 1" in prompt
+    assert "下方提供的內容：\ntranscript" in prompt
 
 
 def test_daily_digest_prompt_keeps_theme_and_company_sections(monkeypatch):
