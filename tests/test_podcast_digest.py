@@ -1,123 +1,294 @@
-from datetime import date, datetime, timezone
-from pathlib import Path
+import argparse
 import json
-import os
 import sys
-import tempfile
-from types import SimpleNamespace
-from unittest.mock import patch
+import types
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from podcast_digest import (
-    CostTracker,
-    env_float,
-    episode_slug,
-    safe_filename,
-    selected_dates,
-    sanitize_error,
-    write_cost_report,
-)
-from podcast_models import Episode
+import podcast_digest as pd
 
 
-def make_episode() -> Episode:
-    return Episode(
-        source_name="Gooaye 股癌",
-        title="台股與 AI 近況",
-        guid="episode/670",
-        link="https://example.test/670",
-        pub_dt=datetime(2026, 6, 17, 9, 0, tzinfo=timezone.utc),
-        description="",
-        audio_url=None,
-        duration_seconds=1800,
+def sample_episode(source: str, title: str, guid: str, day: str, link: str = "https://example.test/ep"):
+    return pd.Episode(
+        source_name=source,
+        title=title,
+        guid=guid,
+        link=link,
+        pub_dt=datetime.fromisoformat(f"{day}T08:00:00+08:00"),
+        description="episode description",
+        audio_url="https://example.test/audio.mp3",
+        duration_seconds=60,
     )
 
 
-def test_selected_dates_includes_target_and_lookback_window():
-    assert selected_dates(date(2026, 6, 17), 2) == {
-        date(2026, 6, 17),
-        date(2026, 6, 16),
-        date(2026, 6, 15),
+def sample_args(**overrides):
+    values = {
+        "date": "2026-06-17",
+        "lookback_days": 0,
+        "source_name": None,
+        "dry_run": False,
+        "send_email": False,
+        "force": False,
+    }
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def sample_config():
+    return {
+        "timezone": "Asia/Taipei",
+        "email": {"recipient": "reader@example.test", "subject_prefix": "[Podcast]"},
+        "sources": [
+            {"name": "Good Feed", "type": "podcast_rss", "url": "https://example.test/good.xml"},
+            {"name": "Bad Feed", "type": "podcast_rss", "url": "https://example.test/bad.xml"},
+        ],
     }
 
 
-def test_safe_filename_and_episode_slug_create_stable_filesystem_names():
-    episode = make_episode()
-
-    assert safe_filename(" episode/670: 台股? ") == "episode_670"
-    assert episode_slug(episode) == "gooaye_ai"
-
-
-def test_env_float_uses_default_and_reports_invalid_values():
-    with patch.dict(os.environ, {}, clear=True):
-        assert env_float("MISSING_PRICE", "0.25") == 0.25
-
-    with patch.dict(os.environ, {"BAD_PRICE": "free"}):
-        try:
-            env_float("BAD_PRICE", "0.25")
-        except RuntimeError as exc:
-            assert "BAD_PRICE must be a number" in str(exc)
-        else:
-            raise AssertionError("Expected RuntimeError")
+@pytest.fixture
+def isolated_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(pd, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(pd, "STATE_PATH", tmp_path / "data" / "state.json")
+    monkeypatch.setattr(pd, "OUTPUT_DIR", tmp_path / "data" / "digests")
+    monkeypatch.setattr(pd, "AUDIO_DIR", tmp_path / "data" / "audio")
+    monkeypatch.setattr(pd, "COMPRESSED_AUDIO_DIR", tmp_path / "data" / "audio_compressed")
+    monkeypatch.setattr(pd, "TRANSCRIPT_DIR", tmp_path / "data" / "transcripts")
+    monkeypatch.setattr(pd, "COST_DIR", tmp_path / "data" / "costs")
+    monkeypatch.setattr(pd, "LOG_DIR", tmp_path / "data" / "logs")
+    return tmp_path
 
 
-def test_cost_tracker_summarizes_transcription_and_chat_costs():
-    with tempfile.TemporaryDirectory() as temp_dir:
-        audio_path = Path(temp_dir) / "audio.mp3"
-        audio_path.write_bytes(b"audio")
-        tracker = CostTracker()
+@pytest.fixture
+def fake_openai(monkeypatch):
+    module = types.SimpleNamespace(OpenAI=lambda: object())
+    monkeypatch.setitem(sys.modules, "openai", module)
 
-        with patch.dict(
-            os.environ,
+
+def fake_transcription_client():
+    return types.SimpleNamespace(
+        audio=types.SimpleNamespace(
+            transcriptions=types.SimpleNamespace(create=lambda **kwargs: "transcript")
+        )
+    )
+
+
+def test_validate_config_rejects_actionable_source_errors():
+    with pytest.raises(RuntimeError) as error:
+        pd.validate_config(
             {
-                "TRANSCRIBE_USD_PER_MINUTE": "0.006",
-                "SUMMARY_INPUT_USD_PER_1M": "0.15",
-                "SUMMARY_OUTPUT_USD_PER_1M": "0.60",
-            },
-        ):
-            tracker.add_transcription(
-                model="whisper-1",
-                audio_seconds=120,
-                input_path=audio_path,
-                submitted_paths=[audio_path],
-            )
-            tracker.add_chat(
-                model="gpt-4o-mini",
-                usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=500, total_tokens=1500),
-            )
-
-    summary = tracker.summary()
-    assert summary["transcription_estimated_usd"] == 0.012
-    assert summary["chat_estimated_usd"] == 0.00045
-    assert summary["total_estimated_usd"] == 0.01245
-    assert summary["transcriptions"][0]["input_bytes"] == 5
-
-
-def test_write_cost_report_persists_episode_artifacts_and_cost_schema():
-    with tempfile.TemporaryDirectory() as temp_dir:
-        path = Path(temp_dir) / "costs" / "episode.json"
-        tracker = CostTracker()
-
-        write_cost_report(
-            path,
-            episode=make_episode(),
-            cost_tracker=tracker,
-            artifacts={"digest_path": "data/digests/episode.txt"},
+                "timezone": "Asia/Taipei",
+                "email": {"recipient": "reader@example.test"},
+                "sources": [{"name": "", "type": "podcast_rss", "url": "not-a-url"}],
+            }
         )
 
-        report = json.loads(path.read_text(encoding="utf-8"))
-
-    assert report["episode"]["source"] == "Gooaye 股癌"
-    assert report["episode"]["duration_seconds"] == 1800
-    assert report["artifacts"] == {"digest_path": "data/digests/episode.txt"}
-    assert report["costs"]["total_estimated_usd"] == 0
+    message = str(error.value)
+    assert "Invalid config" in message
+    assert "sources[1].name" in message
+    assert "sources[1].url must start with http:// or https://" in message
 
 
-def test_sanitize_error_rewrites_known_openai_failures_for_users():
-    assert sanitize_error(Exception("Incorrect API key provided")) == (
-        "OpenAI API key invalid. Please update OPENAI_API_KEY in .env."
+def test_build_daily_digest_always_appends_episode_links(monkeypatch):
+    linked = sample_episode("Good Feed", "Linked Episode", "guid-1", "2026-06-17", link="https://example.test/linked")
+    unlinked = sample_episode("Good Feed", "No Link Episode", "guid-2", "2026-06-17", link="")
+    monkeypatch.setattr(pd, "call_openai_chat", lambda *args, **kwargs: "# Digest")
+
+    digest = pd.build_daily_digest(
+        object(),
+        linked.pub_dt.date(),
+        [(linked, "summary 1"), (unlinked, "summary 2")],
     )
-    assert sanitize_error(Exception("insufficient_quota")) == (
-        "OpenAI API quota exceeded. Please check project billing/limits for this API key."
+
+    assert "## 原始集數連結" in digest
+    assert "Good Feed - Linked Episode: https://example.test/linked" in digest
+    assert "Good Feed - No Link Episode: 原始連結未提供" in digest
+
+
+def test_summarize_episode_prompt_separates_themes_companies_and_other(monkeypatch):
+    captured = {}
+
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+        captured["prompt"] = messages[1]["content"]
+        return "analysis"
+
+    monkeypatch.setattr(pd, "call_openai_chat", fake_call_openai_chat)
+
+    result = pd.summarize_episode(
+        object(),
+        sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17"),
+        "transcript",
     )
+
+    prompt = captured["prompt"]
+    assert result == "analysis"
+    assert "## 四、題材" in prompt
+    assert "排除單一個股或單一公司" in prompt
+    assert "## 五、公司" in prompt
+    assert "每一家公司都必須在「公司」中獨立一個小節" in prompt
+    assert "只列出節目內花最多時間討論、且仍值得保留的 1 至最多 3 項" in prompt
+    assert "排除金融、投資、廣告" in prompt
+
+
+def test_daily_digest_prompt_keeps_theme_and_company_sections(monkeypatch):
+    captured = {}
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+        captured["prompt"] = messages[1]["content"]
+        return "# Digest"
+
+    monkeypatch.setattr(pd, "call_openai_chat", fake_call_openai_chat)
+
+    pd.build_daily_digest(object(), episode.pub_dt.date(), [(episode, "summary")])
+
+    prompt = captured["prompt"]
+    assert "## 二、題材" in prompt
+    assert "排除單一公司" in prompt
+    assert "## 三、公司" in prompt
+    assert "節目提到的公司需各自獨立整理" in prompt
+    assert "只列出所有素材中花最多時間討論、且仍值得保留的 1 至最多 3 項" in prompt
+
+
+def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None: (
+            f"# Digest {target.isoformat()}\n\n連結：{episode_summaries[0][0].link}\n\n{episode_summaries[0][1]}"
+        ),
+    )
+
+    result = pd.run_daily_digest(sample_args(dry_run=True), sample_config(), ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert not pd.STATE_PATH.exists()
+    assert (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8").count("https://example.test/ep") == 1
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["episodes_found"] == 2
+    assert cost["episodes_pending"] == 2
+    assert cost["episodes_summarized"] == 2
+    assert Path(cost["log_path"]).exists()
+
+
+def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+
+    def parse_rss(source, tz):
+        if source["name"] == "Bad Feed":
+            raise RuntimeError("RSS exploded")
+        return [episode]
+
+    monkeypatch.setattr(pd, "parse_rss", parse_rss)
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsummary")
+
+    result = pd.run_daily_digest(sample_args(), sample_config(), ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert "Good Feed:guid-1" in state["processed"]
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "Bad Feed - (no episode) [rss]: RSS exploded" in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["errors"][0]["source"] == "Bad Feed"
+    assert cost["errors"][0]["stage"] == "rss"
+    assert "source failed" in Path(cost["log_path"]).read_text(encoding="utf-8")
+
+
+def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=fake_transcription_client))
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "download_audio", lambda url, target: target.write_bytes(b"audio") or target)
+    monkeypatch.setattr(pd, "compress_audio", lambda input_path, output_path: output_path.write_bytes(b"compressed") or output_path)
+    monkeypatch.setattr(pd, "split_audio_if_needed", lambda audio_path, max_mb, segment_dir=None: [audio_path])
+    monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda audio_path: 60)
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+
+    result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    log_text = Path(cost["log_path"]).read_text(encoding="utf-8")
+    assert "[download] downloading audio" in log_text
+    assert "[download] audio downloaded" in log_text
+    assert "[compression] compressing audio" in log_text
+    assert "[compression] audio compressed" in log_text
+    assert "[transcription] transcribing episode" in log_text
+
+
+def test_episode_failure_does_not_block_other_episode(isolated_paths, fake_openai, monkeypatch):
+    failed = sample_episode("Good Feed", "Failed Episode", "guid-failed", "2026-06-17")
+    successful = sample_episode("Good Feed", "Successful Episode", "guid-success", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [failed, successful])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+
+    def summarize_episode(client, episode, transcript, cost_tracker=None):
+        if episode.guid == "guid-failed":
+            raise RuntimeError("summary exploded")
+        return "successful summary"
+
+    monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsuccessful summary")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert "Good Feed:guid-success" in state["processed"]
+    assert "Good Feed:guid-failed" not in state["processed"]
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "Good Feed - Failed Episode [episode]: summary exploded" in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["episodes_summarized"] == 1
+    assert cost["errors"][0] == {
+        "source": "Good Feed",
+        "episode": "Failed Episode",
+        "stage": "episode",
+        "reason": "summary exploded",
+    }
+
+
+def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "latest_episode", lambda source, tz: episode)
+    monkeypatch.setattr(pd, "download_audio", lambda url, target: target.write_bytes(b"audio") or target)
+    monkeypatch.setattr(pd, "compress_audio", lambda input_path, output_path: output_path.write_bytes(b"compressed") or output_path)
+    monkeypatch.setattr(pd, "transcribe_audio_file", lambda client, audio_path, max_mb, cost_tracker=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "analysis")
+
+    result = pd.process_single_episode_command(
+        sample_args(source_name="Good Feed", force=True),
+        config,
+        ZoneInfo("Asia/Taipei"),
+    )
+
+    assert result == 0
+    slug = pd.episode_slug(episode)
+    assert (pd.AUDIO_DIR / f"{slug}.mp3").read_bytes() == b"audio"
+    assert (pd.COMPRESSED_AUDIO_DIR / f"{slug}-mono-{pd.DEFAULT_AUDIO_BITRATE}.mp3").read_bytes() == b"compressed"
+    assert (pd.TRANSCRIPT_DIR / f"{slug}-transcript.txt").read_text(encoding="utf-8") == "transcript"
+    assert (pd.OUTPUT_DIR / f"{slug}-analysis.txt").read_text(encoding="utf-8") == "analysis"
+    assert (pd.COST_DIR / f"{slug}-cost.json").exists()
+    log_files = list(pd.LOG_DIR.glob("*.log"))
+    assert len(log_files) == 1
+    assert "[cost] cost report written" in log_files[0].read_text(encoding="utf-8")

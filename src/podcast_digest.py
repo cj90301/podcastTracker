@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import json
 import os
 import re
@@ -30,6 +31,7 @@ AUDIO_DIR = DATA_DIR / "audio"
 COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
 COST_DIR = DATA_DIR / "costs"
+LOG_DIR = DATA_DIR / "logs"
 DEFAULT_SEGMENT_SECONDS = 600
 DEFAULT_AUDIO_BITRATE = "48k"
 DEFAULT_AUDIO_SAMPLE_RATE = "16000"
@@ -121,12 +123,217 @@ class CostTracker:
         }
 
 
+@dataclass
+class ProcessingError:
+    source: str
+    episode: str
+    stage: str
+    reason: str
+
+    def format(self) -> str:
+        episode = self.episode or "(no episode)"
+        return f"{self.source} - {episode} [{self.stage}]: {self.reason}"
+
+
+class RunLogger:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = self.path.open("a", encoding="utf-8")
+
+    def close(self) -> None:
+        self._file.close()
+
+    def log(self, stage: str, message: str, **context: object) -> None:
+        payload = " ".join(f"{key}={value}" for key, value in context.items() if value is not None)
+        line = f"{datetime.now().isoformat(timespec='seconds')} [{stage}] {message}"
+        if payload:
+            line = f"{line} | {payload}"
+        self._file.write(line + "\n")
+        self._file.flush()
+
+
+def normalize_text(value: str) -> str:
+    value = unescape(value or "")
+    value = re.sub(r"<[^>]+>", " ", value)
+    value = re.sub(r"[ \t\r\f\v]+", " ", value)
+    value = re.sub(r"\n\s+", "\n", value)
+    value = re.sub(r"\n{3,}", "\n\n", value)
+    return value.strip()
+
+
 def env_float(name: str, default: str) -> float:
     value = os.getenv(name, default)
     try:
         return float(value)
     except ValueError as exc:
         raise RuntimeError(f"{name} must be a number, got: {value}") from exc
+
+
+def html_to_text(value: str) -> str:
+    parser = HTMLTextExtractor()
+    parser.feed(value or "")
+    text = parser.text()
+    return text if text else normalize_text(value)
+
+
+def get_text(parent: ET.Element, tag: str, default: str = "") -> str:
+    node = parent.find(tag)
+    return normalize_text(node.text if node is not None and node.text else default)
+
+
+def get_namespaced_text(parent: ET.Element, path: str, default: str = "") -> str:
+    node = parent.find(path, NS)
+    return normalize_text(node.text if node is not None and node.text else default)
+
+
+def parse_duration(value: str) -> int | None:
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    parts = value.split(":")
+    if not all(part.isdigit() for part in parts):
+        return None
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def fetch_url(url: str) -> bytes:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "podcast-digest/0.1 (+local personal automation)",
+            "Accept": "application/rss+xml, application/xml, text/xml, */*",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=45) as response:
+        return response.read()
+
+
+def parse_rss(source: dict, tz: ZoneInfo) -> list[Episode]:
+    xml_bytes = fetch_url(source["url"])
+    root = ET.fromstring(xml_bytes)
+    channel = root.find("channel")
+    if channel is None:
+        raise ValueError(f"RSS channel not found: {source['name']}")
+
+    episodes: list[Episode] = []
+    for item in channel.findall("item"):
+        title = get_text(item, "title", "(untitled)")
+        guid = get_text(item, "guid", get_text(item, "link", title))
+        link = get_text(item, "link")
+        pub_text = get_text(item, "pubDate")
+        if not pub_text:
+            continue
+
+        pub_dt = parsedate_to_datetime(pub_text)
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        pub_dt = pub_dt.astimezone(tz)
+
+        encoded = get_namespaced_text(item, "content:encoded")
+        description = encoded or get_text(item, "description")
+        description = html_to_text(description)
+
+        enclosure = item.find("enclosure")
+        audio_url = enclosure.attrib.get("url") if enclosure is not None else None
+        duration = parse_duration(get_namespaced_text(item, "itunes:duration"))
+
+        episodes.append(
+            Episode(
+                source_name=source["name"],
+                title=title,
+                guid=guid,
+                link=link,
+                pub_dt=pub_dt,
+                description=description,
+                audio_url=audio_url,
+                duration_seconds=duration,
+            )
+        )
+    return episodes
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def validate_config(config: dict) -> None:
+    errors: list[str] = []
+
+    if not isinstance(config, dict):
+        raise RuntimeError("Config must be a JSON object.")
+
+    timezone_name = config.get("timezone", "Asia/Taipei")
+    if not isinstance(timezone_name, str) or not timezone_name.strip():
+        errors.append("timezone must be a non-empty string.")
+    else:
+        try:
+            ZoneInfo(timezone_name)
+        except Exception:
+            errors.append(f"timezone is invalid: {timezone_name}")
+
+    email = config.get("email")
+    if email is None:
+        errors.append("email is required.")
+    elif not isinstance(email, dict):
+        errors.append("email must be an object.")
+    else:
+        recipient = email.get("recipient")
+        if not isinstance(recipient, str) or not recipient.strip():
+            errors.append("email.recipient must be a non-empty string.")
+
+    sources = config.get("sources")
+    if not isinstance(sources, list) or not sources:
+        errors.append("sources must be a non-empty array.")
+    else:
+        for index, source in enumerate(sources, start=1):
+            prefix = f"sources[{index}]"
+            if not isinstance(source, dict):
+                errors.append(f"{prefix} must be an object.")
+                continue
+            if not isinstance(source.get("name"), str) or not source.get("name", "").strip():
+                errors.append(f"{prefix}.name must be a non-empty string.")
+            if source.get("type") != "podcast_rss":
+                errors.append(f"{prefix}.type must be podcast_rss.")
+            url = source.get("url")
+            if not isinstance(url, str) or not url.strip():
+                errors.append(f"{prefix}.url must be a non-empty string.")
+            elif not re.match(r"^https?://", url):
+                errors.append(f"{prefix}.url must start with http:// or https://.")
+
+    if errors:
+        raise RuntimeError("Invalid config:\n- " + "\n- ".join(errors))
+
+
+def find_sources(config: dict, source_name: str | None) -> list[dict]:
+    sources = [source for source in config.get("sources", []) if source.get("type") == "podcast_rss"]
+    if not source_name:
+        return sources
+
+    matched = [source for source in sources if source.get("name") == source_name]
+    if not matched:
+        available = ", ".join(source.get("name", "(unnamed)") for source in sources)
+        raise RuntimeError(f"Source not found: {source_name}. Available sources: {available}")
+    return matched
+
+
+def latest_episode(source: dict, tz: ZoneInfo) -> Episode:
+    episodes = parse_rss(source, tz)
+    if not episodes:
+        raise RuntimeError(f"No episodes found for source: {source['name']}")
+    return max(episodes, key=lambda episode: episode.pub_dt)
 
 
 def selected_dates(target: date, lookback_days: int) -> set[date]:
@@ -149,22 +356,25 @@ def get_audio_duration_seconds(audio_path: Path) -> float | None:
 
     ffprobe = Path(ffmpeg).with_name("ffprobe.exe")
     probe_cmd = str(ffprobe) if ffprobe.exists() else "ffprobe"
-    result = subprocess.run(
-        [
-            probe_cmd,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(audio_path),
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        result = subprocess.run(
+            [
+                probe_cmd,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(audio_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError:
+        return None
     if result.returncode != 0:
         return None
     try:
@@ -424,16 +634,44 @@ def transcribe_audio_file(
     return "\n\n".join(part for part in transcripts if part)
 
 
-def transcribe_episode(client, episode: Episode, max_mb: int, cost_tracker: CostTracker | None = None) -> str:
+def transcribe_episode(
+    client,
+    episode: Episode,
+    max_mb: int,
+    cost_tracker: CostTracker | None = None,
+    run_logger: RunLogger | None = None,
+) -> str:
     if not episode.audio_url:
         return ""
 
     model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
     with tempfile.TemporaryDirectory(prefix="podcast_digest_") as temp:
         audio_path = Path(temp) / f"{safe_filename(episode.guid)}.mp3"
+        if run_logger:
+            run_logger.log("download", "downloading audio", source=episode.source_name, episode=episode.title, path=audio_path)
         download_audio(episode.audio_url, audio_path)
+        if run_logger:
+            run_logger.log("download", "audio downloaded", source=episode.source_name, episode=episode.title, path=audio_path)
+
         compressed_path = Path(temp) / f"{safe_filename(episode.guid)}_compressed.mp3"
+        if run_logger:
+            run_logger.log(
+                "compression",
+                "compressing audio",
+                source=episode.source_name,
+                episode=episode.title,
+                path=compressed_path,
+            )
         compress_audio(audio_path, compressed_path)
+        if run_logger:
+            run_logger.log(
+                "compression",
+                "audio compressed",
+                source=episode.source_name,
+                episode=episode.title,
+                path=compressed_path,
+            )
+
         parts = split_audio_if_needed(compressed_path, max_mb=max_mb)
         audio_seconds = episode.duration_seconds or get_audio_duration_seconds(compressed_path)
 
@@ -501,65 +739,89 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
         raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
 
     sources = find_sources(config, args.source_name)
-    episode = latest_episode(sources[0], tz)
-    if not episode.audio_url:
-        raise RuntimeError(f"Latest episode has no audio URL: {episode.title}")
+    run_logger = create_run_logger(datetime.now(tz).date())
+    with contextlib.closing(run_logger):
+        run_logger.log("start", "single episode run started", source=args.source_name)
+        try:
+            run_logger.log("rss", "fetching latest episode", source=sources[0]["name"], url=sources[0].get("url"))
+            episode = latest_episode(sources[0], tz)
+            run_logger.log("rss", "latest episode selected", source=episode.source_name, episode=episode.title)
+            if not episode.audio_url:
+                raise RuntimeError(f"Latest episode has no audio URL: {episode.title}")
 
-    client = OpenAI()
-    max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
-    bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
-    slug = episode_slug(episode)
+            client = OpenAI()
+            max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
+            bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
+            slug = episode_slug(episode)
 
-    AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    COMPRESSED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    COST_DIR.mkdir(parents=True, exist_ok=True)
+            AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+            COMPRESSED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+            TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            COST_DIR.mkdir(parents=True, exist_ok=True)
 
-    audio_path = AUDIO_DIR / f"{slug}.mp3"
-    compressed_path = COMPRESSED_AUDIO_DIR / f"{slug}-mono-{bitrate}.mp3"
-    transcript_path = TRANSCRIPT_DIR / f"{slug}-transcript.txt"
-    analysis_path = OUTPUT_DIR / f"{slug}-analysis.txt"
-    cost_path = COST_DIR / f"{slug}-cost.json"
+            audio_path = AUDIO_DIR / f"{slug}.mp3"
+            compressed_path = COMPRESSED_AUDIO_DIR / f"{slug}-mono-{bitrate}.mp3"
+            transcript_path = TRANSCRIPT_DIR / f"{slug}-transcript.txt"
+            analysis_path = OUTPUT_DIR / f"{slug}-analysis.txt"
+            cost_path = COST_DIR / f"{slug}-cost.json"
 
-    print(f"Latest episode: {episode.source_name} - {episode.title}")
-    if args.force or not audio_path.exists():
-        print(f"Downloading audio to {audio_path}")
-        download_audio(episode.audio_url, audio_path)
-    else:
-        print(f"Using existing audio: {audio_path}")
+            print(f"Latest episode: {episode.source_name} - {episode.title}")
+            if args.force or not audio_path.exists():
+                print(f"Downloading audio to {audio_path}")
+                run_logger.log("download", "downloading audio", source=episode.source_name, episode=episode.title, path=audio_path)
+                download_audio(episode.audio_url, audio_path)
+            else:
+                print(f"Using existing audio: {audio_path}")
+                run_logger.log("download", "using existing audio", source=episode.source_name, episode=episode.title, path=audio_path)
 
-    if args.force or not compressed_path.exists():
-        print(f"Compressing audio to {compressed_path}")
-        compress_audio(audio_path, compressed_path)
-    else:
-        print(f"Using existing compressed audio: {compressed_path}")
+            if args.force or not compressed_path.exists():
+                print(f"Compressing audio to {compressed_path}")
+                run_logger.log("compression", "compressing audio", source=episode.source_name, episode=episode.title, path=compressed_path)
+                compress_audio(audio_path, compressed_path)
+            else:
+                print(f"Using existing compressed audio: {compressed_path}")
+                run_logger.log(
+                    "compression",
+                    "using existing compressed audio",
+                    source=episode.source_name,
+                    episode=episode.title,
+                    path=compressed_path,
+                )
 
-    cost_tracker = CostTracker()
-    transcript = transcribe_audio_file(client, compressed_path, max_mb=max_mb, cost_tracker=cost_tracker)
-    transcript_path.write_text(transcript, encoding="utf-8")
+            cost_tracker = CostTracker()
+            run_logger.log("transcription", "transcribing audio", source=episode.source_name, episode=episode.title)
+            transcript = transcribe_audio_file(client, compressed_path, max_mb=max_mb, cost_tracker=cost_tracker)
+            transcript_path.write_text(transcript, encoding="utf-8")
 
-    analysis = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
-    analysis_path.write_text(analysis, encoding="utf-8")
+            run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
+            analysis = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+            analysis_path.write_text(analysis, encoding="utf-8")
 
-    artifacts = {
-        "audio_path": str(audio_path),
-        "audio_bytes": audio_path.stat().st_size if audio_path.exists() else None,
-        "compressed_audio_path": str(compressed_path),
-        "compressed_audio_bytes": compressed_path.stat().st_size if compressed_path.exists() else None,
-        "transcript_path": str(transcript_path),
-        "transcript_bytes": transcript_path.stat().st_size if transcript_path.exists() else None,
-        "analysis_path": str(analysis_path),
-        "analysis_bytes": analysis_path.stat().st_size if analysis_path.exists() else None,
-    }
-    write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
+            artifacts = {
+                "audio_path": str(audio_path),
+                "audio_bytes": audio_path.stat().st_size if audio_path.exists() else None,
+                "compressed_audio_path": str(compressed_path),
+                "compressed_audio_bytes": compressed_path.stat().st_size if compressed_path.exists() else None,
+                "transcript_path": str(transcript_path),
+                "transcript_bytes": transcript_path.stat().st_size if transcript_path.exists() else None,
+                "analysis_path": str(analysis_path),
+                "analysis_bytes": analysis_path.stat().st_size if analysis_path.exists() else None,
+            }
+            write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
+            run_logger.log("cost", "cost report written", source=episode.source_name, episode=episode.title, path=cost_path)
 
-    summary = cost_tracker.summary()
-    print(f"Transcript written to {transcript_path}")
-    print(f"Analysis written to {analysis_path}")
-    print(f"Cost report written to {cost_path}")
-    print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
-    return 0
+            summary = cost_tracker.summary()
+            print(f"Transcript written to {transcript_path}")
+            print(f"Analysis written to {analysis_path}")
+            print(f"Cost report written to {cost_path}")
+            print(f"Run log written to {run_logger.path}")
+            print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
+            run_logger.log("finish", "single episode run completed", cost=summary["total_estimated_usd"])
+            return 0
+        except Exception as exc:
+            run_logger.log("finish", "single episode run failed", error=sanitize_error(exc))
+            raise
 
 
 def sanitize_error(exc: Exception) -> str:
@@ -654,13 +916,15 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
 處理原則：
 - 使用繁體中文。
 - 只根據原文內容，不補外部資料。
-- 聚焦財經、投資、產業、總經、政策、公司、資產價格與市場情緒。
+- 聚焦財經、投資、題材、產業、總經、政策、公司、資產價格與市場情緒。
 - 忽略廣告、贊助商資訊、折扣碼、產品推廣、工商口播，不要放入摘要或投資分析。
-- 其他與投資無關的話題請放到「其他」，不要硬轉成市場觀點。
+- 其他與金融、投資、廣告無關的話題請放到「其他」，不要硬轉成市場觀點。
 - 區分「事實」、「主持人/來賓觀點」、「推測或需要查證」。
 - 不要提供個人化投資建議；可寫「可能影響」、「需追蹤」與「待驗證」。
 - 若原文資訊不足，請明說「資訊不足，無法判斷」，不要腦補。
 - 多空評價預設為「中性」；只有原文有明確理由時才可改成看多或看空。
+- 「題材」只整理節目討論的市場主題、政策主題、技術主題、產業鏈或供需變化；不要把單一公司放入題材。
+- 節目提到的每一家公司都必須在「公司」中獨立一個小節；每家公司先整理討論內容，最後給予保守評價。
 
 請用以下格式：
 ## 一、本集一句話摘要
@@ -690,26 +954,44 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
 ### 信心程度
 高 / 中 / 低
 
-## 四、個股 / 產業 / 資產
+## 四、題材
+
+排除單一個股或單一公司；只放跨公司、產業鏈、政策、技術、需求、供給、價格、資金流或市場敘事等題材。
 
 ### 清單
-- 標的：
+- 題材：
+  - 討論內容：
+  - 原文依據：
+  - 涉及產業 / 資產 / 政策：
+  - 可能影響：
+  - 待查證：
+  - 評價：看多 / 看空 / 中性
+  - 信心程度：高 / 中 / 低
+
+## 五、公司
+
+### 清單
+- 公司：
   - 提到內容：
   - 原文依據：
+  - 主持人/來賓觀點：
   - 利多因素：
   - 利空因素：
   - 待查證：
   - 評價：看多 / 看空 / 中性
   - 信心程度：高 / 中 / 低
 
-## 五、需追蹤事項
+## 六、需追蹤事項
 -
 
-## 六、其他
-- 與投資無關但值得保留的內容：
-- 已忽略內容：廣告 / 贊助商 / 工商 / 寒暄 / 低資訊量閒聊
+## 七、其他
+排除金融、投資、廣告、贊助商、工商、折扣碼、產品推廣與低資訊量閒聊。
+只列出節目內花最多時間討論、且仍值得保留的 1 至最多 3 項非金融 / 非投資內容。
+- 內容：
+- 討論重點：
+- 約略篇幅：高 / 中 / 低
 
-## 七、可放入每日 Digest 的短版
+## 八、可放入每日 Digest 的短版
 300 字以內，保守、清楚、不可像投資建議。
 
 Podcast：{episode.source_name}
@@ -774,7 +1056,8 @@ def build_daily_digest(
 ### 理由
 -
 
-## 二、個股
+## 二、題材
+排除單一公司，整理跨公司、產業鏈、政策、技術、供需、價格、資金流或市場敘事。
 
 ### 看多
 -
@@ -788,29 +1071,42 @@ def build_daily_digest(
 ### 需追蹤
 -
 
-## 三、逐集摘要
+## 三、公司
+節目提到的公司需各自獨立整理，不要合併成一段。
+
+### 公司名稱
+- 討論內容：
+- 評價：看多 / 看空 / 中性
+- 理由：
+- 待查證：
+
+## 四、逐集摘要
 ### 節目名稱 - 標題
 - 整體方向：
-- 個股：
+- 題材：
+- 公司：
 - 評價：
 
-## 四、風險與查證
+## 五、風險與查證
 - ...
 
-## 五、其他
-- 與投資無關但值得保留的內容：
-- 已忽略內容：廣告 / 贊助商 / 工商 / 寒暄 / 低資訊量閒聊
+## 六、其他
+排除金融、投資、廣告、贊助商、工商、折扣碼、產品推廣與低資訊量閒聊。
+只列出所有素材中花最多時間討論、且仍值得保留的 1 至最多 3 項非金融 / 非投資內容。
+- 內容：
+- 討論重點：
+- 來源集數：
 
 請避免投資建議口吻，改用「可能影響」、「需追蹤」、「待驗證」。
 多空評價必須保守；沒有足夠證據時給「中性」。
 彙整時請忽略廣告、贊助商、折扣碼、產品推廣與工商口播。
-其他與投資無關的話題只能放在「其他」，不要放進總經、大盤、個股或投資結論。
+其他與金融、投資、廣告無關的話題只能放在「其他」，不要放進總經、大盤、題材、公司或投資結論。
 
 素材：
 {chr(10).join(joined)}
 """.strip()
 
-    return call_openai_chat(
+    digest = call_openai_chat(
         client,
         model=model,
         messages=[
@@ -820,6 +1116,11 @@ def build_daily_digest(
         temperature=0.2,
         cost_tracker=cost_tracker,
     )
+    links = []
+    for episode, _summary in episode_summaries:
+        link = episode.link or "原始連結未提供"
+        links.append(f"- {episode.source_name} - {episode.title}: {link}")
+    return digest.rstrip() + "\n\n## 原始集數連結\n" + "\n".join(links)
 
 
 def send_email(config: dict, subject: str, body: str) -> None:
@@ -849,6 +1150,11 @@ def send_email(config: dict, subject: str, body: str) -> None:
         smtp.send_message(message)
 
 
+def create_run_logger(target: date) -> RunLogger:
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return RunLogger(LOG_DIR / f"{target.isoformat()}-{timestamp}.log")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create a daily finance podcast digest.")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
@@ -867,6 +1173,168 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
     parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
     return parser.parse_args()
+
+
+def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
+    target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
+    dates = selected_dates(target, args.lookback_days)
+    send_empty = os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
+    transcribe_audio = os.getenv("TRANSCRIBE_AUDIO", "true").lower() == "true"
+    max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    COST_DIR.mkdir(parents=True, exist_ok=True)
+
+    run_logger = create_run_logger(target)
+    with contextlib.closing(run_logger):
+        run_logger.log("start", "daily digest run started", target_date=target.isoformat(), dry_run=args.dry_run)
+        state = load_json(STATE_PATH, default={"processed": {}})
+        processed = state.setdefault("processed", {})
+
+        print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
+        episodes: list[Episode] = []
+        processing_errors: list[ProcessingError] = []
+        for source in find_sources(config, args.source_name):
+            source_name = source.get("name", "(unnamed)")
+            print(f"Fetching {source_name}")
+            run_logger.log("rss", "fetching source", source=source_name, url=source.get("url"))
+            try:
+                source_episodes = parse_rss(source, tz)
+            except Exception as exc:
+                error = ProcessingError(
+                    source=source_name,
+                    episode="",
+                    stage="rss",
+                    reason=sanitize_error(exc),
+                )
+                processing_errors.append(error)
+                run_logger.log("rss", "source failed", source=source_name, error=error.reason)
+                print(f"ERROR: {error.format()}", file=sys.stderr)
+                continue
+
+            for episode in source_episodes:
+                if episode.pub_dt.date() in dates:
+                    episodes.append(episode)
+            run_logger.log("rss", "source fetched", source=source_name, episodes=len(source_episodes))
+
+        episodes.sort(key=lambda item: item.pub_dt)
+        pending = [episode for episode in episodes if args.force or episode.key not in processed]
+
+        print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
+        run_logger.log("selection", "episodes selected", found=len(episodes), pending=len(pending))
+        if not pending and not send_empty and not processing_errors:
+            print("No pending episodes. Skipping output.")
+            run_logger.log("finish", "no pending episodes; output skipped")
+            return 0
+
+        try:
+            from openai import OpenAI
+        except ModuleNotFoundError as exc:
+            raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+
+        client = OpenAI()
+        cost_tracker = CostTracker()
+        episode_summaries: list[tuple[Episode, str]] = []
+
+        for episode in pending:
+            print(f"Processing {episode.source_name}: {episode.title}")
+            run_logger.log("episode", "processing started", source=episode.source_name, episode=episode.title)
+            try:
+                transcript = ""
+                if transcribe_audio and episode.audio_url:
+                    run_logger.log("transcription", "transcribing episode", source=episode.source_name, episode=episode.title)
+                    transcript = transcribe_episode(
+                        client,
+                        episode,
+                        max_mb=max_mb,
+                        cost_tracker=cost_tracker,
+                        run_logger=run_logger,
+                    )
+                run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
+                summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+                episode_summaries.append((episode, summary))
+
+                if not args.dry_run:
+                    processed[episode.key] = {
+                        "source": episode.source_name,
+                        "title": episode.title,
+                        "guid": episode.guid,
+                        "pub_dt": episode.pub_dt.isoformat(),
+                        "processed_at": datetime.now(tz).isoformat(),
+                    }
+                run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
+            except Exception as exc:  # Keep the digest running even if one episode fails.
+                error = ProcessingError(
+                    source=episode.source_name,
+                    episode=episode.title,
+                    stage="episode",
+                    reason=sanitize_error(exc),
+                )
+                processing_errors.append(error)
+                run_logger.log(
+                    "episode",
+                    "processing failed",
+                    source=episode.source_name,
+                    episode=episode.title,
+                    error=error.reason,
+                )
+                print(f"ERROR: {error.format()}", file=sys.stderr)
+
+        if episode_summaries:
+            run_logger.log("digest", "building daily digest", summaries=len(episode_summaries))
+            digest = build_daily_digest(client, target, episode_summaries, cost_tracker=cost_tracker)
+        else:
+            digest = f"# Podcast 財經摘要 - {target.isoformat()}\n\n偵測到 {len(pending)} 集待處理，但沒有成功產生摘要。"
+        if processing_errors:
+            digest += "\n\n## 處理錯誤\n" + "\n".join(f"- {error.format()}" for error in processing_errors)
+
+        output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
+        output_path.write_text(digest, encoding="utf-8")
+        cost_path = COST_DIR / f"{target.isoformat()}.json"
+        save_json(
+            cost_path,
+            {
+                "target_date": target.isoformat(),
+                "episodes_found": len(episodes),
+                "episodes_pending": len(pending),
+                "episodes_summarized": len(episode_summaries),
+                "errors": [
+                    {
+                        "source": error.source,
+                        "episode": error.episode,
+                        "stage": error.stage,
+                        "reason": error.reason,
+                    }
+                    for error in processing_errors
+                ],
+                "log_path": str(run_logger.path),
+                "costs": cost_tracker.summary(),
+            },
+        )
+        run_logger.log("cost", "cost report written", path=cost_path)
+
+        subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} {target.isoformat()}"
+        if args.dry_run:
+            print("\n--- DRY RUN DIGEST ---\n")
+            print(textwrap.shorten(digest.replace("\n", " "), width=2000, placeholder=" ..."))
+            print(f"\nDigest written to {output_path}")
+            print(f"Cost report written to {cost_path}")
+            print(f"Run log written to {run_logger.path}")
+            run_logger.log("finish", "dry run completed", digest_path=output_path, cost_path=cost_path)
+            return 0
+
+        if args.send_email:
+            run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
+            send_email(config, subject, digest)
+            print(f"Email sent to {config['email']['recipient']}")
+
+        save_json(STATE_PATH, state)
+        print(f"Digest written to {output_path}")
+        print(f"Cost report written to {cost_path}")
+        print(f"Run log written to {run_logger.path}")
+        run_logger.log("finish", "daily digest run completed", digest_path=output_path, cost_path=cost_path)
+        return 0
 
 
 def main() -> int:
@@ -893,111 +1361,11 @@ def main() -> int:
         return analyze_audio_command(args)
 
     config = load_json(args.config, default={})
+    validate_config(config)
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
     if args.latest_only:
         return process_single_episode_command(args, config, tz)
-
-    target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
-    dates = selected_dates(target, args.lookback_days)
-    send_empty = os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
-    transcribe_audio = os.getenv("TRANSCRIBE_AUDIO", "true").lower() == "true"
-    max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
-
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    state = load_json(STATE_PATH, default={"processed": {}})
-    processed = state.setdefault("processed", {})
-
-    print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
-    episodes: list[Episode] = []
-    for source in find_sources(config, args.source_name):
-        if source.get("type") != "podcast_rss":
-            print(f"Skipping unsupported source: {source.get('name')}")
-            continue
-        print(f"Fetching {source['name']}")
-        source_episodes = parse_rss(source, tz)
-        for episode in source_episodes:
-            if episode.pub_dt.date() in dates:
-                episodes.append(episode)
-
-    episodes.sort(key=lambda item: item.pub_dt)
-    pending = [episode for episode in episodes if args.force or episode.key not in processed]
-
-    print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
-    if not pending and not send_empty:
-        print("No pending episodes. Skipping output.")
-        return 0
-
-    try:
-        from openai import OpenAI
-    except ModuleNotFoundError as exc:
-        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
-
-    client = OpenAI()
-    cost_tracker = CostTracker()
-    episode_summaries: list[tuple[Episode, str]] = []
-    errors: list[str] = []
-
-    for episode in pending:
-        print(f"Processing {episode.source_name}: {episode.title}")
-        try:
-            transcript = ""
-            if transcribe_audio and episode.audio_url:
-                transcript = transcribe_episode(client, episode, max_mb=max_mb, cost_tracker=cost_tracker)
-            summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
-            episode_summaries.append((episode, summary))
-
-            if not args.dry_run:
-                processed[episode.key] = {
-                    "source": episode.source_name,
-                    "title": episode.title,
-                    "guid": episode.guid,
-                    "pub_dt": episode.pub_dt.isoformat(),
-                    "processed_at": datetime.now(tz).isoformat(),
-                }
-        except Exception as exc:  # Keep the digest running even if one episode fails.
-            errors.append(f"{episode.source_name} - {episode.title}: {sanitize_error(exc)}")
-            print(f"ERROR: {errors[-1]}", file=sys.stderr)
-
-    if episode_summaries:
-        digest = build_daily_digest(client, target, episode_summaries, cost_tracker=cost_tracker)
-    else:
-        digest = f"# Podcast 財經摘要 - {target.isoformat()}\n\n偵測到 {len(pending)} 集待處理，但沒有成功產生摘要。"
-    if errors:
-        digest += "\n\n## 處理錯誤\n" + "\n".join(f"- {error}" for error in errors)
-
-    output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
-    output_path.write_text(digest, encoding="utf-8")
-    COST_DIR.mkdir(parents=True, exist_ok=True)
-    cost_path = COST_DIR / f"{target.isoformat()}.json"
-    save_json(
-        cost_path,
-        {
-            "target_date": target.isoformat(),
-            "episodes_found": len(episodes),
-            "episodes_pending": len(pending),
-            "episodes_summarized": len(episode_summaries),
-            "errors": errors,
-            "costs": cost_tracker.summary(),
-        },
-    )
-
-    subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} {target.isoformat()}"
-    if args.dry_run:
-        print("\n--- DRY RUN DIGEST ---\n")
-        print(textwrap.shorten(digest.replace("\n", " "), width=2000, placeholder=" ..."))
-        print(f"\nDigest written to {output_path}")
-        print(f"Cost report written to {cost_path}")
-        return 0
-
-    if args.send_email:
-        send_email(config, subject, digest)
-        print(f"Email sent to {config['email']['recipient']}")
-
-    save_json(STATE_PATH, state)
-    print(f"Digest written to {output_path}")
-    print(f"Cost report written to {cost_path}")
-    return 0
+    return run_daily_digest(args, config, tz)
 
 
 if __name__ == "__main__":
