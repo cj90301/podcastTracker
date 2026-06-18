@@ -1,4 +1,5 @@
 .env
+config/analysis-prompts.properties
 .python/
 .venv/
 data/

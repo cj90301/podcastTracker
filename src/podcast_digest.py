@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import urllib.request
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -24,6 +25,8 @@ from storage import load_json, save_json
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
+PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
+PROMPT_PROPERTIES_EXAMPLE_PATH = ROOT / "config" / "analysis-prompts.properties.example"
 DATA_DIR = ROOT / "data"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
@@ -168,6 +171,82 @@ def env_float(name: str, default: str) -> float:
         return float(value)
     except ValueError as exc:
         raise RuntimeError(f"{name} must be a number, got: {value}") from exc
+
+
+def decode_properties_value(value: str) -> str:
+    decoded: list[str] = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "\\" or index == len(value) - 1:
+            decoded.append(char)
+            index += 1
+            continue
+
+        escape = value[index + 1]
+        if escape == "n":
+            decoded.append("\n")
+            index += 2
+        elif escape == "r":
+            decoded.append("\r")
+            index += 2
+        elif escape == "t":
+            decoded.append("\t")
+            index += 2
+        elif escape == "\\":
+            decoded.append("\\")
+            index += 2
+        elif escape == "u" and index + 5 < len(value):
+            codepoint = value[index + 2 : index + 6]
+            try:
+                decoded.append(chr(int(codepoint, 16)))
+                index += 6
+            except ValueError:
+                decoded.append(char)
+                index += 1
+        else:
+            decoded.append(escape)
+            index += 2
+    return "".join(decoded)
+
+
+def load_properties(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+
+    properties: dict[str, str] = {}
+    for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        separator_index = line.find("=")
+        if separator_index < 1:
+            raise RuntimeError(f"Invalid properties line {line_number} in {path}: expected key=value.")
+        key = line[:separator_index].strip()
+        value = line[separator_index + 1 :].strip()
+        properties[key] = decode_properties_value(value)
+    return properties
+
+
+def load_prompt_templates() -> dict[str, str]:
+    prompt_path = Path(os.getenv("ANALYSIS_PROMPT_PROPERTIES", PROMPT_PROPERTIES_PATH))
+    if not prompt_path.exists() and prompt_path == PROMPT_PROPERTIES_PATH:
+        prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
+
+    prompts = load_properties(prompt_path)
+    required = ["episode_analysis_prompt", "daily_digest_prompt"]
+    missing = [key for key in required if not prompts.get(key)]
+    if missing:
+        raise RuntimeError(f"Missing prompt template(s) in {prompt_path}: {', '.join(missing)}")
+    return prompts
+
+
+def render_prompt_template(template_key: str, **values: object) -> str:
+    templates = load_prompt_templates()
+    try:
+        return templates[template_key].format(**values).strip()
+    except KeyError as exc:
+        raise RuntimeError(f"Prompt template {template_key} references unknown placeholder: {exc}") from exc
 
 
 def html_to_text(value: str) -> str:
@@ -910,98 +989,12 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
     if not source_text:
         source_text = "(沒有可用文字稿或節目描述)"
 
-    prompt = f"""
-你是繁體中文 Podcast 財經摘要編輯，不是投資顧問。請根據 Podcast 文字稿或節目描述，整理成可追蹤的市場筆記。
-
-處理原則：
-- 使用繁體中文。
-- 只根據原文內容，不補外部資料。
-- 聚焦財經、投資、題材、產業、總經、政策、公司、資產價格與市場情緒。
-- 忽略廣告、贊助商資訊、折扣碼、產品推廣、工商口播，不要放入摘要或投資分析。
-- 其他與金融、投資、廣告無關的話題請放到「其他」，不要硬轉成市場觀點。
-- 區分「事實」、「主持人/來賓觀點」、「推測或需要查證」。
-- 不要提供個人化投資建議；可寫「可能影響」、「需追蹤」與「待驗證」。
-- 若原文資訊不足，請明說「資訊不足，無法判斷」，不要腦補。
-- 多空評價預設為「中性」；只有原文有明確理由時才可改成看多或看空。
-- 「題材」只整理節目討論的市場主題、政策主題、技術主題、產業鏈或供需變化；不要把單一公司放入題材。
-- 節目提到的每一家公司都必須在「公司」中獨立一個小節；每家公司先整理討論內容，最後給予保守評價。
-
-請用以下格式：
-## 一、本集一句話摘要
-
-## 二、投資相關重點
-- 重點：
-- 原文依據：
-- 事實 / 觀點 / 推測：
-- 可能影響：
-- 待查證：
-- 信心程度：高 / 中 / 低
-
-## 三、總經 / 大盤 / 市場情緒
-
-### 市場訊號
-- 總經：
-- 大盤：
-- 產業趨勢：
-- 市場情緒：
-
-### 評價
-看多 / 看空 / 中性
-
-### 理由
--
-
-### 信心程度
-高 / 中 / 低
-
-## 四、題材
-
-排除單一個股或單一公司；只放跨公司、產業鏈、政策、技術、需求、供給、價格、資金流或市場敘事等題材。
-
-### 清單
-- 題材：
-  - 討論內容：
-  - 原文依據：
-  - 涉及產業 / 資產 / 政策：
-  - 可能影響：
-  - 待查證：
-  - 評價：看多 / 看空 / 中性
-  - 信心程度：高 / 中 / 低
-
-## 五、公司
-
-### 清單
-- 公司：
-  - 提到內容：
-  - 原文依據：
-  - 主持人/來賓觀點：
-  - 利多因素：
-  - 利空因素：
-  - 待查證：
-  - 評價：看多 / 看空 / 中性
-  - 信心程度：高 / 中 / 低
-
-## 六、需追蹤事項
--
-
-## 七、其他
-排除金融、投資、廣告、贊助商、工商、折扣碼、產品推廣與低資訊量閒聊。
-只列出節目內花最多時間討論、且仍值得保留的 1 至最多 3 項非金融 / 非投資內容。
-- 內容：
-- 討論重點：
-- 約略篇幅：高 / 中 / 低
-
-## 八、可放入每日 Digest 的短版
-300 字以內，保守、清楚、不可像投資建議。
-
-Podcast：{episode.source_name}
-標題：{episode.title}
-發布時間：{episode.pub_dt.isoformat()}
-連結：{episode.link}
-
-文字內容：
-{source_text[:90000]}
-""".strip()
+    prompt = render_prompt_template(
+        "episode_analysis_prompt",
+        episode=episode,
+        episode_pub_dt_iso=episode.pub_dt.isoformat(),
+        source_text=source_text[:90000],
+    )
 
     return call_openai_chat(
         client,
@@ -1033,78 +1026,11 @@ def build_daily_digest(
         )
 
     model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
-    prompt = f"""
-請把以下多集 Podcast 摘要整合成一封 5 到 15 分鐘可讀完的每日財經 digest。
-
-格式：
-# Podcast 財經摘要 - {target.isoformat()}
-
-## 一、整體方向：總經 / 大盤
-
-### 重點摘要
--
-
-### 市場訊號
-- 總經：
-- 大盤：
-- 產業趨勢：
-- 市場情緒：
-
-### 評價
-看多 / 看空 / 中性
-
-### 理由
--
-
-## 二、題材
-排除單一公司，整理跨公司、產業鏈、政策、技術、供需、價格、資金流或市場敘事。
-
-### 看多
--
-
-### 看空
--
-
-### 中性
--
-
-### 需追蹤
--
-
-## 三、公司
-節目提到的公司需各自獨立整理，不要合併成一段。
-
-### 公司名稱
-- 討論內容：
-- 評價：看多 / 看空 / 中性
-- 理由：
-- 待查證：
-
-## 四、逐集摘要
-### 節目名稱 - 標題
-- 整體方向：
-- 題材：
-- 公司：
-- 評價：
-
-## 五、風險與查證
-- ...
-
-## 六、其他
-排除金融、投資、廣告、贊助商、工商、折扣碼、產品推廣與低資訊量閒聊。
-只列出所有素材中花最多時間討論、且仍值得保留的 1 至最多 3 項非金融 / 非投資內容。
-- 內容：
-- 討論重點：
-- 來源集數：
-
-請避免投資建議口吻，改用「可能影響」、「需追蹤」、「待驗證」。
-多空評價必須保守；沒有足夠證據時給「中性」。
-彙整時請忽略廣告、贊助商、折扣碼、產品推廣與工商口播。
-其他與金融、投資、廣告無關的話題只能放在「其他」，不要放進總經、大盤、題材、公司或投資結論。
-
-素材：
-{chr(10).join(joined)}
-""".strip()
+    prompt = render_prompt_template(
+        "daily_digest_prompt",
+        target_iso=target.isoformat(),
+        joined=chr(10).join(joined),
+    )
 
     digest = call_openai_chat(
         client,
