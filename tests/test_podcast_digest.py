@@ -13,6 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import podcast_digest as pd
 
 
+@pytest.fixture(autouse=True)
+def use_committed_prompt_example(monkeypatch):
+    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+
+
 def sample_episode(source: str, title: str, guid: str, day: str, link: str = "https://example.test/ep"):
     return pd.Episode(
         source_name=source,
