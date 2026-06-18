@@ -1244,6 +1244,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         client = OpenAI()
         cost_tracker = CostTracker()
         episode_summaries: list[tuple[Episode, str]] = []
+        pending_state_records: list[tuple[str, dict]] = []
 
         for episode in pending:
             print(f"Processing {episode.source_name}: {episode.title}")
@@ -1260,16 +1261,19 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 episode_summaries.append((episode, result.summary))
 
                 if not args.dry_run:
-                    processed[episode.key] = {
+                    state_record = {
                         "source": episode.source_name,
                         "title": episode.title,
                         "guid": episode.guid,
                         "pub_dt": episode.pub_dt.isoformat(),
                         "processed_at": datetime.now(tz).isoformat(),
+                        "digest_date": target.isoformat(),
+                        "delivery_status": "pending_email",
                         "summary_source": result.summary_source,
                     }
                     if result.transcription_error:
-                        processed[episode.key]["transcription_error"] = result.transcription_error
+                        state_record["transcription_error"] = result.transcription_error
+                    pending_state_records.append((episode.key, state_record))
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
             except Exception as exc:  # Keep the digest running even if one episode fails.
                 error = ProcessingError(
@@ -1335,8 +1339,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
             send_email(config, subject, digest)
             print(f"Email sent to {config['email']['recipient']}")
+            emailed_at = datetime.now(tz).isoformat()
+            for episode_key, state_record in pending_state_records:
+                state_record["emailed_at"] = emailed_at
+                state_record["delivery_status"] = "delivered"
+                processed[episode_key] = state_record
+            save_json(STATE_PATH, state)
 
-        save_json(STATE_PATH, state)
         print(f"Digest written to {output_path}")
         print(f"Cost report written to {cost_path}")
         print(f"Run log written to {run_logger.path}")
