@@ -8,7 +8,7 @@ Issue label: `ready-for-agent`
 
 ## Solution
 
-建立一條以每日 email 為核心的交付流程。系統每天檢查追蹤頻道，無論是否有新集數都寄出純文字 Markdown email。email 開頭提供 5 行以內總覽，內容分為成功摘要、無新集數、失敗需人工確認。成功寄信後才更新 state；寄信失敗則保留待下次重試。NotebookLM 精簡稿與 HTML email 美化不阻塞主線。
+建立一條以每日 email 為核心的交付流程。系統每天檢查追蹤頻道，無論是否有新集數都寄出純文字 Markdown email。email 開頭提供 5 行以內總覽，內容分為成功摘要、無新集數、失敗需人工確認。成功摘要必須依 episode 分段呈現，每集各自執行分析 prompt 並產生自己的摘要內容；每日 digest/email 只負責組裝各集結果，不再對多集內容做二次跨集整合。成功寄信後才更新 state；寄信失敗則保留待下次重試。NotebookLM 精簡稿與 HTML email 美化不阻塞主線。
 
 ## User Stories
 
@@ -17,37 +17,40 @@ Issue label: `ready-for-agent`
 3. As a podcast digest user, I want the email to list all checked sources, so that I know which feeds were included.
 4. As a podcast digest user, I want successful episode summaries in the email, so that I can read the day’s key financial notes quickly.
 5. As a podcast digest user, I want each episode summary to include the original episode link, so that I can verify the source.
-6. As a podcast digest user, I want feeds with no new episodes listed separately, so that empty days are not ambiguous.
-7. As a podcast digest user, I want RSS or episode failures listed separately, so that I know what needs manual attention.
-8. As a podcast digest user, I want partial failures to still produce an email, so that one broken feed does not hide successful summaries.
-9. As a podcast digest user, I want a short email overview, so that I can understand the day’s status on mobile.
-10. As a podcast digest user, I want the overview to include successful summary count, no-new-source count, failure count, estimated cost, and status, so that I can assess the run at a glance.
-11. As a podcast digest user, I want the email to be plain-text Markdown, so that it is stable and easy to read across clients.
-12. As a podcast digest user, I do not want attachments, so that email delivery remains simple and reliable.
-13. As a podcast digest user, I want total estimated cost and per-episode cost subtotal, so that I can monitor spend without reading token details.
-14. As a podcast digest user, I want detailed cost data kept outside the email, so that the message stays readable.
-15. As a podcast digest user, I want cost and episode-count warning thresholds, so that unusual days are visible without blocking processing.
-16. As a podcast digest user, I do not want a hard episode limit, so that all available new episodes can be processed.
-17. As a podcast digest user, I want transcription failures to fall back to RSS description when possible, so that I still receive useful context.
-18. As a podcast digest user, I want fallback summaries clearly labeled, so that I know they are weaker than transcript-based summaries.
-19. As a podcast digest user, I want episodes with neither transcript nor description to appear in the failure section, so that they can be checked manually.
-20. As a podcast digest user, I want email failure to prevent state updates, so that missed summaries can be retried.
-21. As a podcast digest user, I want successful delivery recorded in state, so that processed episodes are not repeated unnecessarily.
-22. As a podcast digest user, I want state to record summary source, email time, digest date, and delivery status, so that state reflects delivery rather than only processing.
-23. As a podcast digest user, I want force mode to upgrade fallback summaries to full transcript summaries, so that weak summaries can be corrected later.
-24. As a podcast digest user, I want dry-run email preview, so that I can inspect recipient, subject, and body without sending.
-25. As a podcast digest user, I want dry-run to avoid SMTP and state writes, so that tests are safe.
-26. As a podcast digest user, I want logs for every run, so that scheduler, feed, API, and email failures can be diagnosed.
-27. As a podcast digest user, I want config validation before scaling sources, so that broken configuration fails clearly.
-28. As a podcast digest user, I want Windows Task Scheduler to run the workflow, so that the digest is delivered without manual action.
-29. As a podcast digest user, I want Stage 3 completion to require 7 consecutive days of email delivery, so that automation is proven stable.
-30. As a future user, I want NotebookLM output to remain optional, so that it does not delay reliable email delivery.
-31. As a future user, I want HTML email to remain optional, so that visual polish does not complicate the first reliable version.
+6. As a podcast digest user, I want each episode to be analyzed independently, so that topics, companies, and opinions from different episodes are not mixed together.
+7. As a podcast digest user, I want feeds with no new episodes listed separately, so that empty days are not ambiguous.
+8. As a podcast digest user, I want RSS or episode failures listed separately, so that I know what needs manual attention.
+9. As a podcast digest user, I want partial failures to still produce an email, so that one broken feed does not hide successful summaries.
+10. As a podcast digest user, I want a short email overview, so that I can understand the day’s status on mobile.
+11. As a podcast digest user, I want the overview to include successful summary count, no-new-source count, failure count, estimated cost, and status, so that I can assess the run at a glance.
+12. As a podcast digest user, I want the email to be plain-text Markdown, so that it is stable and easy to read across clients.
+13. As a podcast digest user, I do not want attachments, so that email delivery remains simple and reliable.
+14. As a podcast digest user, I want total estimated cost and per-episode cost subtotal, so that I can monitor spend without reading token details.
+15. As a podcast digest user, I want detailed cost data kept outside the email, so that the message stays readable.
+16. As a podcast digest user, I want cost and episode-count warning thresholds, so that unusual days are visible without blocking processing.
+17. As a podcast digest user, I do not want a hard episode limit, so that all available new episodes can be processed.
+18. As a podcast digest user, I want transcription failures to fall back to RSS description when possible, so that I still receive useful context.
+19. As a podcast digest user, I want fallback summaries clearly labeled, so that I know they are weaker than transcript-based summaries.
+20. As a podcast digest user, I want episodes with neither transcript nor description to appear in the failure section, so that they can be checked manually.
+21. As a podcast digest user, I want email failure to prevent state updates, so that missed summaries can be retried.
+22. As a podcast digest user, I want successful delivery recorded in state, so that processed episodes are not repeated unnecessarily.
+23. As a podcast digest user, I want state to record summary source, email time, digest date, and delivery status, so that state reflects delivery rather than only processing.
+24. As a podcast digest user, I want force mode to upgrade fallback summaries to full transcript summaries, so that weak summaries can be corrected later.
+25. As a podcast digest user, I want dry-run email preview, so that I can inspect recipient, subject, and body without sending.
+26. As a podcast digest user, I want dry-run to avoid SMTP and state writes, so that tests are safe.
+27. As a podcast digest user, I want logs for every run, so that scheduler, feed, API, and email failures can be diagnosed.
+28. As a podcast digest user, I want config validation before scaling sources, so that broken configuration fails clearly.
+29. As a podcast digest user, I want Windows Task Scheduler to run the workflow, so that the digest is delivered without manual action.
+30. As a podcast digest user, I want Stage 3 completion to require 7 consecutive days of email delivery, so that automation is proven stable.
+31. As a future user, I want NotebookLM output to remain optional, so that it does not delay reliable email delivery.
+32. As a future user, I want HTML email to remain optional, so that visual polish does not complicate the first reliable version.
 
 ## Implementation Decisions
 
 - The main delivery contract is daily plain-text Markdown email.
 - Email sections are: overview, successful summaries, no-new-episode sources, and failures requiring manual confirmation.
+- Successful summaries are episode-scoped: one episode gets one analysis prompt call and one summary section.
+- The daily digest/email renderer must not send multiple episode summaries into another model call for cross-episode synthesis.
 - Empty-day emails are required and must list all tracked sources.
 - Partial-failure emails are required and must preserve successful summaries.
 - Email is sent without attachments.
@@ -71,6 +74,7 @@ Tests should verify external behavior through the highest practical seam: CLI ex
 - CLI dry-run seam: verify dry-run does not write state.
 - CLI dry-run email seam: verify recipient, subject, and body preview without SMTP calls or state writes.
 - Email renderer seam: verify normal, empty, partial failure, warning threshold, and fallback email sections.
+- Episode summary seam: verify multiple pending episodes are summarized independently and remain separate in the daily digest.
 - State persistence seam: verify state updates only after successful email delivery.
 - Fallback seam: verify transcript, description fallback, and total failure behavior.
 - Config validation seam: verify invalid RSS source definitions fail with actionable errors.

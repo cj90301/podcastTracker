@@ -106,7 +106,6 @@ def test_validate_config_rejects_actionable_source_errors():
 def test_build_daily_digest_always_appends_episode_links(monkeypatch):
     linked = sample_episode("Good Feed", "Linked Episode", "guid-1", "2026-06-17", link="https://example.test/linked")
     unlinked = sample_episode("Good Feed", "No Link Episode", "guid-2", "2026-06-17", link="")
-    monkeypatch.setattr(pd, "call_openai_chat", lambda *args, **kwargs: "# Digest")
 
     digest = pd.build_daily_digest(
         object(),
@@ -117,6 +116,28 @@ def test_build_daily_digest_always_appends_episode_links(monkeypatch):
     assert "## 原始集數連結" in digest
     assert "Good Feed - Linked Episode: https://example.test/linked" in digest
     assert "Good Feed - No Link Episode: 原始連結未提供" in digest
+
+
+def test_build_daily_digest_preserves_each_episode_summary_without_combining(monkeypatch):
+    first = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    second = sample_episode("Good Feed", "Episode 2", "guid-2", "2026-06-17")
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("daily digest must not combine episode summaries with another model call")
+
+    monkeypatch.setattr(pd, "call_openai_chat", fail_if_called)
+
+    digest = pd.build_daily_digest(
+        object(),
+        first.pub_dt.date(),
+        [(first, "summary for episode 1"), (second, "summary for episode 2")],
+    )
+
+    assert "### Good Feed - Episode 1" in digest
+    assert "summary for episode 1" in digest
+    assert "### Good Feed - Episode 2" in digest
+    assert "summary for episode 2" in digest
+    assert digest.index("summary for episode 1") < digest.index("summary for episode 2")
 
 
 def test_summarize_episode_prompt_uses_investment_note_framework(monkeypatch):
@@ -147,24 +168,31 @@ def test_summarize_episode_prompt_uses_investment_note_framework(monkeypatch):
     assert "下方提供的內容：\ntranscript" in prompt
 
 
-def test_daily_digest_prompt_keeps_theme_and_company_sections(monkeypatch):
-    captured = {}
-    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+def test_daily_flow_summarizes_each_episode_independently(isolated_paths, fake_openai, monkeypatch):
+    first = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    second = sample_episode("Good Feed", "Episode 2", "guid-2", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    summarized: list[str] = []
 
-    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
-        captured["prompt"] = messages[1]["content"]
-        return "# Digest"
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [first, second])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: ep.guid)
 
-    monkeypatch.setattr(pd, "call_openai_chat", fake_call_openai_chat)
+    def summarize_episode(client, episode, transcript, cost_tracker=None):
+        summarized.append(episode.guid)
+        return f"summary for {episode.title} from {transcript}"
 
-    pd.build_daily_digest(object(), episode.pub_dt.date(), [(episode, "summary")])
+    monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
 
-    prompt = captured["prompt"]
-    assert "## 二、題材" in prompt
-    assert "排除單一公司" in prompt
-    assert "## 三、公司" in prompt
-    assert "節目提到的公司需各自獨立整理" in prompt
-    assert "只列出所有素材中花最多時間討論、且仍值得保留的 1 至最多 3 項" in prompt
+    result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
+
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert result == 0
+    assert summarized == ["guid-1", "guid-2"]
+    assert "### Good Feed - Episode 1" in digest
+    assert "summary for Episode 1 from guid-1" in digest
+    assert "### Good Feed - Episode 2" in digest
+    assert "summary for Episode 2 from guid-2" in digest
 
 
 def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_openai, monkeypatch):
