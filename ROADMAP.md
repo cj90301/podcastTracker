@@ -4,7 +4,7 @@
 
 主線成功標準是「每天自動寄出 Podcast 財經摘要 email」。NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞每日寄信主線。
 
-每日 email 使用純文字 Markdown，不附檔。開頭需有 5 行以內總覽，至少包含成功摘要數、無新集數頻道數、失敗需確認數、預估總成本與整體狀態。
+每日 email 使用純文字 Markdown，不附檔。開頭需有 5 行以內總覽，至少包含成功摘要數、無新集數頻道數、失敗需確認數、預估總成本與整體狀態。成功摘要需依 episode 分段呈現，每集各自執行分析 prompt，不再把多集摘要送進第二次跨集整合。
 
 ## Stage 0: 文件與環境清理
 
@@ -30,7 +30,9 @@
 ### 工作項目
 
 - 從 1 到 3 個 Podcast RSS 取得節目、下載音檔、壓縮、轉錄與摘要。
+- 分析產生摘要時必須以 episode 為單位執行；一集一次 prompt、一集一份摘要。
 - 每集摘要需保留原始 episode link；若 RSS 未提供，需標示「原始連結：未提供」。
+- 每日 digest 只組裝各集摘要與狀態資訊，不做跨集二次生成，避免不同集數內容混淆。
 - 輸出 UTF-8 digest TXT 與 `data/costs/*.json`。
 - `--dry-run` 不更新 `data/state.json`。
 - 成本 JSON 記錄模型、token usage、音檔資訊與預估費用。
@@ -38,6 +40,7 @@
 ### 驗收標準
 
 - 單集最新 episode 與每日流程都可重複執行。
+- 多集同日處理時，每集在輸出中有獨立標題、原始連結與摘要內容。
 - 輸出的 TXT 可正常讀取中文。
 - `--dry-run` 不寫 state，並可預覽 digest。
 - 成本估算可人工抽查欄位合理性。
@@ -72,6 +75,7 @@
 
 - 沒有新集數時也寄 email，列出所有追蹤頻道並標示沒有新集數。
 - 部分失敗時也寄 email，內容分為「成功摘要」、「無新集數」、「失敗需人工確認」。
+- 「成功摘要」不得改寫成跨集總結；只呈現每集已產生的獨立摘要。
 - email 總覽顯示當日處理集數、預估總成本與整體狀態。
 - 成功摘要區顯示每集成本小計；token、模型、音檔大小等細節保留在 `data/costs/*.json`。
 - 不設 episode 處理上限，但支援警示門檻，例如 `COST_WARNING_USD`、`EPISODE_WARNING_COUNT`。
@@ -148,6 +152,7 @@
 - `data/state.json` 去重與 delivery metadata 測試。
 - `--dry-run` 與 `--dry-run --send-email` 不寫 state、不寄信測試。
 - email mock 測試，包含空摘要、部分失敗、SMTP 失敗。
+- 多集摘要測試：確認每集各自呼叫摘要流程，且每日 digest 不做二次模型整合。
 - description fallback 與完全失敗不寫 state 測試。
 - cost JSON schema 與警示門檻測試。
 - 缺少 OpenAI key、SMTP 設定或 ffmpeg 時，錯誤訊息需清楚可行動。

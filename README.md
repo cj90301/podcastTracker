@@ -1,6 +1,6 @@
 # Podcast 財經摘要 MVP
 
-本機每天讀取指定 Podcast RSS，找出台灣時間當天發布的新集數，下載音檔轉錄，用 OpenAI 產生財經摘要，輸出 UTF-8 `.txt` 檔，並以每日 email 作為主要交付方式。只有加上 `--send-email` 才會實際寄信。
+本機每天讀取指定 Podcast RSS，找出台灣時間當天發布的新集數，逐集下載音檔、轉錄，並用 OpenAI 對每一集各自產生財經摘要。每日輸出的 UTF-8 `.txt` 與 email 會保留每集獨立摘要，不再把多集內容混成單一綜合分析。只有加上 `--send-email` 才會實際寄信。
 
 主成功標準：每天自動寄出 Podcast 財經摘要 email。沒有新集數時也要寄出狀態信，列出已檢查頻道供人工確認。
 
@@ -103,6 +103,8 @@ data\costs\
 
 - 使用純文字 Markdown，不附檔。
 - 開頭包含 5 行以內總覽。
+- 成功摘要區依 episode 分段；每一集單獨執行分析 prompt，輸出各自的摘要內容。
+- 不對多集摘要再做跨集整合，避免不同集數的觀點、公司或題材被混在一起。
 - 內容分為成功摘要、無新集數、失敗需人工確認。
 - 沒有新集數時仍寄出 email，列出所有追蹤頻道。
 - 部分 RSS 或 episode 失敗時仍寄出 email，並列出失敗原因供人工確認。
@@ -169,6 +171,7 @@ AUDIO_SAMPLE_RATE=16000
 ## 成本控制
 
 - 已處理過的 `guid` 會記錄在 `data/state.json`，避免重複轉錄。
+- 摘要成本以每集獨立分析為單位；每日 digest 只負責組裝每集摘要與狀態資訊。
 - 規劃中的 state entry 會記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`，讓 state 同時代表「已交付」。
 - 音檔、壓縮音檔與切段音檔會先保留；規劃保留 30 天後由手動命令清理。
 - 若想先只用節目描述測摘要，把 `.env` 的 `TRANSCRIBE_AUDIO=false`。

@@ -13,9 +13,11 @@ import sys
 import tempfile
 import textwrap
 import urllib.request
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
 from html import unescape
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,6 +25,7 @@ from zoneinfo import ZoneInfo
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
+from text_utils import HTMLTextExtractor
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
@@ -42,6 +45,10 @@ DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
 DEFAULT_SUMMARY_INPUT_USD_PER_1M = "0.15"
 DEFAULT_SUMMARY_OUTPUT_USD_PER_1M = "0.60"
+NS = {
+    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
+    "content": "http://purl.org/rss/1.0/modules/content/",
+}
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -242,7 +249,7 @@ def load_prompt_templates() -> dict[str, str]:
         prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
 
     prompts = load_properties(prompt_path)
-    required = ["episode_analysis_prompt", "daily_digest_prompt"]
+    required = ["episode_analysis_prompt"]
     missing = [key for key in required if not prompts.get(key)]
     if missing:
         raise RuntimeError(f"Missing prompt template(s) in {prompt_path}: {', '.join(missing)}")
@@ -1099,36 +1106,22 @@ def build_daily_digest(
     if not episode_summaries:
         return f"# Podcast 財經摘要 - {target.isoformat()}\n\n今天沒有偵測到新集數。"
 
-    joined = []
+    sections = [f"# Podcast 財經摘要 - {target.isoformat()}", "", "## 成功摘要"]
     for episode, summary in episode_summaries:
-        joined.append(
-            f"## {episode.source_name} - {episode.title}\n"
+        link = episode.link or "原始連結未提供"
+        sections.append(
+            f"### {episode.source_name} - {episode.title}\n\n"
             f"發布：{episode.pub_dt.strftime('%Y-%m-%d %H:%M')}\n"
-            f"連結：{episode.link}\n\n{summary}"
+            f"原始連結：{link}\n\n"
+            f"{summary.strip()}"
         )
 
-    model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
-    prompt = render_prompt_template(
-        "daily_digest_prompt",
-        target_iso=target.isoformat(),
-        joined=chr(10).join(joined),
-    )
-
-    digest = call_openai_chat(
-        client,
-        model=model,
-        messages=[
-            {"role": "system", "content": "你是嚴謹的繁體中文財經編輯，擅長把長音訊整理成高訊號每日摘要。"},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.2,
-        cost_tracker=cost_tracker,
-    )
     links = []
     for episode, _summary in episode_summaries:
         link = episode.link or "原始連結未提供"
         links.append(f"- {episode.source_name} - {episode.title}: {link}")
-    return digest.rstrip() + "\n\n## 原始集數連結\n" + "\n".join(links)
+    sections.extend(["", "## 原始集數連結", "\n".join(links)])
+    return "\n\n".join(sections).rstrip()
 
 
 def send_email(config: dict, subject: str, body: str) -> None:
