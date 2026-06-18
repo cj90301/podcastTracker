@@ -13,15 +13,14 @@ import sys
 import tempfile
 import textwrap
 import urllib.request
-import xml.etree.ElementTree as ET
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
-from email.utils import parsedate_to_datetime
-from html import unescape
-from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from podcast_models import Episode
+from rss_reader import find_sources, latest_episode, parse_rss
+from storage import load_json, save_json
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
@@ -44,44 +43,6 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
-
-NS = {
-    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
-    "content": "http://purl.org/rss/1.0/modules/content/",
-}
-
-
-class HTMLTextExtractor(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.parts: list[str] = []
-
-    def handle_data(self, data: str) -> None:
-        if data.strip():
-            self.parts.append(data.strip())
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"p", "br", "li", "div"}:
-            self.parts.append("\n")
-
-    def text(self) -> str:
-        return normalize_text(" ".join(self.parts))
-
-
-@dataclass
-class Episode:
-    source_name: str
-    title: str
-    guid: str
-    link: str
-    pub_dt: datetime
-    description: str
-    audio_url: str | None
-    duration_seconds: int | None
-
-    @property
-    def key(self) -> str:
-        return f"{self.source_name}:{self.guid}"
 
 
 class CostTracker:
@@ -738,6 +699,7 @@ def transcribe_episode(
 def safe_filename(value: str) -> str:
     value = re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
     value = re.sub(r"_+", "_", value).strip("_.-")
+    value = re.sub(r"_[-.]+_", "_", value)
     return value[:80] or "episode"
 
 

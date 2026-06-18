@@ -1,45 +1,65 @@
 # Project Status
 
-更新日期：2026-06-16
+更新日期：2026-06-17
 
 ## 目前階段
 
-目前專案處於 **Stage 1: 驗證最小可行性** 後段，已完成單集端到端驗證，並已開始把臨時手動流程整合回主程式。
+目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
 
-### Stage 1 狀態
+目前處於 **Stage 1: 單集與每日 Digest 穩定產出** 後段，並準備進入 **Stage 1.8: Reliability Gate**。
+
+## 階段狀態
+
+### Stage 0: 文件與環境清理
+
+- 已完成：README 排程範例改為相對路徑，不再保留舊專案名稱或硬編絕對路徑。
+- 已完成：README 明確以 `.\.venv\Scripts\python.exe` 作為主要執行方式。
+- 已完成：`AGENTS.md` 補充讀寫 Markdown/text 文件需明確使用 UTF-8。
+- 待補強：建立 smoke test 指令清單。
+
+### Stage 1: 單集與每日 Digest 穩定產出
 
 - 已完成：使用 RSS 取得 Gooaye 股癌最新節目資訊。
-- 已完成：下載最新一集音檔。
-- 已完成：安裝 portable ffmpeg。
-- 已完成：將音檔壓縮成 mono / 16kHz / 48kbps MP3。
-- 已完成：將壓縮後音檔送 OpenAI 轉錄。
-- 已完成：將轉錄稿送分析模型產生中文分析。
+- 已完成：下載、壓縮、切段、轉錄與中文摘要。
 - 已完成：輸出 UTF-8 TXT 分析結果。
-- 已實作，待驗證：可用 `--source-name` 搭配 `--latest-only` 處理指定頻道最新一集。
-- 已實作，待驗證：可輸出單集原始音檔、壓縮音檔、轉錄稿、分析稿與成本 JSON。
-- 已實作，待驗證：每日批次流程會輸出成本 JSON。
+- 已實作，待驗證：`--source-name` 搭配 `--latest-only`。
+- 已實作，待驗證：單集與每日流程輸出成本 JSON。
+- 待補強：每集摘要需穩定保留 episode link。
+- 待補強：`--dry-run` 行為需測試鎖住。
 
-### Stage 2 狀態
+### Stage 1.8: Reliability Gate
 
-- 已開始：分析 prompt 已調整為更保守的市場筆記格式。
-- 已開始：prompt 已加入忽略廣告、贊助商、工商與折扣碼的規則。
-- 已開始：與投資無關內容會被分類至「其他」。
-- 待執行：尚未擴充到 5 到 10 個頻道。
-- 待執行：尚未比較不同轉錄與分析模型的品質/成本。
-- 待執行：尚未建立 prompt 版本紀錄。
+- 待執行：完整 logging/error handling。
+- 待執行：config validation。
+- 待執行：description fallback。
+- 待執行：state delivery metadata，例如 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
+- 待執行：`--dry-run --send-email` 只模擬、不寄信、不寫 state。
 
-### Stage 3 狀態
+### Stage 2: 每日 Email 交付主線
+
+- 已存在：寄信功能與 Gmail SMTP 設定欄位。
+- 待執行：每日 email 模板改為純文字 Markdown 狀態報告。
+- 待執行：沒有新集數也寄 email，列出所有追蹤頻道。
+- 待執行：部分失敗仍寄 email，分為成功摘要、無新集數、失敗需人工確認。
+- 待執行：成本/集數警示門檻。
+
+### Stage 3: Windows 排程與 7 天驗收
 
 - 已存在：Windows 排程註冊腳本 `scripts/Register-PodcastDigestTask.ps1`。
-- 已存在：寄信功能與 Gmail SMTP 設定欄位。
-- 待驗證：尚未確認排程可在本機每天穩定執行。
-- 待驗證：尚未確認 email 實際寄送成功。
-- 待補強：尚未建立完整執行 log。
+- 待驗證：排程可在本機每天穩定執行。
+- 待驗證：連續 7 天每日收到 email。
 
-### 額外項目狀態
+### Stage 4: 擴頻道與 Prompt/Model 評測
 
-- 已完成一次手動驗證：Gooaye EP670 已產生 NotebookLM 精簡稿。
-- 待整合：NotebookLM 精簡稿尚未納入正式 CLI 參數或每日流程。
+- 已開始：分析 prompt 已調整為更保守的市場筆記格式。
+- 待執行：擴充到 5 到 10 個頻道。
+- 待執行：prompt version 與 model 成本/品質評測。
+
+### Stage 5: Nice-to-Have
+
+- NotebookLM：已完成一次手動驗證，待整合為可選 CLI。
+- HTML email：尚未開始。
+- 音檔清理：決策為先記錄手動命令，不預設自動排程。
 
 ## 目前已驗證產物
 
@@ -53,12 +73,9 @@
 
 - 讀取 Podcast RSS。
 - 解析 episode 標題、發布時間、連結、音檔 URL。
-- 下載 Podcast 音檔。
-- 尋找 ffmpeg，支援 `.env`、專案內 portable ffmpeg、系統 PATH、`imageio-ffmpeg`。
-- 壓縮音檔。
-- 大音檔切段。
-- 使用 OpenAI 進行音訊轉錄。
-- 使用 OpenAI 產生繁體中文財經摘要。
+- 下載、壓縮與切段 Podcast 音檔。
+- 尋找 ffmpeg，支援 `.env`、portable ffmpeg、系統 PATH、`imageio-ffmpeg`。
+- 使用 OpenAI 進行音訊轉錄與繁體中文財經摘要。
 - 輸出 UTF-8 TXT。
 - 指定單一 RSS source 並處理最新一集。
 - 輸出成本估算報告到 `data/costs/`。
@@ -68,103 +85,145 @@
 
 ## 建議 Issue 開立方式
 
-建議以「一個 issue 對應一個可驗收成果」來拆，不要把整個 stage 開成單一巨大 issue。每個 issue 建議包含：
+建議以「一個 issue 對應一個可驗收成果」來拆。每個 issue 建議包含：
 
-- Title：動詞開頭，描述要完成的具體成果。
-- Labels：`stage-1`、`stage-2`、`stage-3`、`automation`、`prompt`、`cost`、`docs` 等。
+- Title：動詞開頭，描述具體成果。
+- Labels：`stage-1`、`reliability`、`email`、`automation`、`prompt`、`cost`、`docs` 等。
 - Problem：目前缺口。
 - Scope：這張 issue 要做什麼。
 - Acceptance Criteria：完成判斷標準。
 - Notes：相關檔案、測試方式、風險。
 
-範例：
-
-```markdown
-## Problem
-
-目前...
-
-## Scope
-
-- ...
-
-## Acceptance Criteria
-
-- [ ] ...
-- [ ] ...
-
-## Notes
-
-- Related files: `src/podcast_digest.py`
-```
-
 ## 建議開立 Issues
 
-### Issue 1: 將手動 Gooaye 單集流程整合回 CLI
+### Issue 1: 驗證單集與每日 Digest 流程
 
 Labels：`stage-1`, `cli`, `mvp`
 
-Problem：Gooaye EP670 已用手動 PowerShell/curl 驗證成功，但正式 CLI 尚未提供「只處理指定頻道最新一集」的穩定流程。
-
 Scope：
 
-- 新增 CLI 參數，例如 `--source-name`、`--latest-only`。
-- 可指定只抓 Gooaye 股癌最新一集。
-- 走正式 Python 流程完成下載、壓縮、轉錄、分析與輸出。
+- 驗證 `--source-name`、`--latest-only`、每日流程與 `--dry-run`。
+- 確認 digest、transcript、compressed audio、cost JSON 都會輸出。
+- 確認每集摘要包含原始 episode link。
 
 Acceptance Criteria：
 
-- [ ] 可用一行指令處理 Gooaye 股癌最新一集。
-- [ ] 不需要手動寫 PowerShell/curl。
-- [ ] 輸出 transcript、analysis、compressed audio。
-- [ ] 失敗時有清楚錯誤訊息。
+- [ ] 可用一行指令處理指定頻道最新一集。
+- [ ] 每日流程可輸出 digest TXT 與 cost JSON。
+- [ ] `--dry-run` 不更新 `data/state.json`。
+- [ ] 每集摘要包含原始 link 或標示未提供。
 
-### Issue 2: 自動估算單集處理成本
+### Issue 2: 驗證並文件化成本估算
 
 Labels：`stage-1`, `cost`
 
-Problem：目前已知道音檔大小與輸出檔大小，但尚未自動計算轉錄與分析成本。
-
 Scope：
 
-- 記錄原始音檔大小、壓縮後大小、音檔長度、轉錄模型、分析模型。
-- 解析 OpenAI response usage，記錄 prompt/completion token。
-- 產生每集成本估算。
+- 驗證 cost JSON 欄位合理性。
+- README 說明成本估算僅供參考，實際帳單以 OpenAI usage dashboard 為準。
+- email 未來只顯示總成本與每集小計，細節留在 JSON。
 
 Acceptance Criteria：
 
-- [ ] 每次處理 episode 後輸出成本摘要。
-- [ ] 成本紀錄寫入 JSON 或 TXT。
+- [ ] 成本紀錄寫入 JSON。
 - [ ] 至少包含 transcription cost 與 summary cost。
+- [ ] 有 cost JSON schema 或 smoke check。
 
-### Issue 3: 將 NotebookLM 精簡稿納入正式流程
+### Issue 3: 建立 Reliability Gate
 
-Labels：`stage-1`, `notebooklm`
-
-Problem：NotebookLM 精簡稿已手動產生一次，但尚未整合為正式功能。
+Labels：`reliability`, `logging`, `config`
 
 Scope：
 
-- 新增 `--write-notebooklm` 或類似參數。
-- 將轉錄稿整理成精簡文字稿。
-- 輸出到 `data/notebooklm/`。
+- 建立 `data/logs/`。
+- 加入 config validation。
+- 部分 RSS 或 episode 失敗不中斷整批流程。
+- 實作 description fallback 與失敗人工確認區。
 
 Acceptance Criteria：
 
-- [ ] CLI 可選擇輸出 NotebookLM 精簡稿。
-- [ ] 檔名能對應 podcast、episode 與日期。
-- [ ] 內容移除廣告、口頭禪、重複語句與低資訊量片段。
+- [ ] 每次執行都有 log file。
+- [ ] 單一 source/episode 失敗不影響其他項目。
+- [ ] config 格式錯誤時有清楚錯誤訊息。
+- [ ] 轉錄失敗時可 fallback 到 RSS description。
+- [ ] 完全失敗的 episode 不寫 state。
 
-### Issue 4: 擴充 RSS 頻道設定到 5 到 10 個
+### Issue 4: 強化 State 與 Delivery Metadata
 
-Labels：`stage-2`, `config`
+Labels：`reliability`, `state`, `email`
 
-Problem：目前設定檔只有 3 個 RSS source，尚未達 Stage 2 目標。
+Scope：
+
+- state entry 記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
+- email 成功寄出後才更新 state。
+- `--force` 可將 `description_fallback` 升級成 `transcript` 摘要並重新寄出。
+
+Acceptance Criteria：
+
+- [ ] email 失敗時不更新 state。
+- [ ] fallback 摘要成功寄出後可寫 state。
+- [ ] `--force` 可重新處理已寄出的 episode。
+
+### Issue 5: 建立每日 Email Markdown 報告
+
+Labels：`stage-2`, `email`
+
+Scope：
+
+- email 使用純文字 Markdown，不附檔。
+- 開頭 5 行內總覽。
+- 內容分為成功摘要、無新集數、失敗需人工確認。
+- 沒有新集數也寄 email，列出所有追蹤頻道。
+- 部分失敗也寄 email。
+
+Acceptance Criteria：
+
+- [ ] 每日 email 必定寄出，除非 SMTP 本身失敗。
+- [ ] 空摘要 email 列出所有已檢查頻道。
+- [ ] 部分失敗 email 包含成功、無新集、失敗三區。
+- [ ] `--dry-run --send-email` 只模擬 recipient、subject、body。
+
+### Issue 6: 加入成本與集數警示門檻
+
+Labels：`stage-2`, `cost`, `email`
+
+Scope：
+
+- 不限制每日 episode 數量。
+- 新增 `COST_WARNING_USD`、`EPISODE_WARNING_COUNT` 或等效設定。
+- 超過門檻時照常處理，但 email 總覽標示警示。
+
+Acceptance Criteria：
+
+- [ ] 成本偏高時 email 顯示警示。
+- [ ] 集數偏多時 email 顯示警示。
+- [ ] 不因超過門檻而跳過處理。
+
+### Issue 7: 驗證 Windows 排程與 7 天交付
+
+Labels：`stage-3`, `automation`, `windows`
+
+Scope：
+
+- 使用 `scripts/Register-PodcastDigestTask.ps1` 註冊排程。
+- 確認 working directory、Python path、`.env` 正確。
+- 連續 7 天驗證每日 email。
+
+Acceptance Criteria：
+
+- [ ] Windows Task Scheduler 中成功建立任務。
+- [ ] 連續 7 天每日收到 email。
+- [ ] 每天執行結果有 log 可查。
+- [ ] 7 天內無 SMTP 失敗、排程未啟動、state 誤更新或漏信。
+
+### Issue 8: 擴充 RSS 頻道設定到 5 到 10 個
+
+Labels：`stage-4`, `config`
 
 Scope：
 
 - 新增 2 到 7 個目標頻道。
-- 為每個 source 增加可選欄位，例如 `enabled`、`category`、`priority`。
+- 為 source 增加 `enabled`、`category`、`priority`。
 - 驗證每個 RSS source 都能解析最新 episode。
 
 Acceptance Criteria：
@@ -173,119 +232,58 @@ Acceptance Criteria：
 - [ ] 可停用單一頻道。
 - [ ] 所有啟用頻道都能成功解析 RSS。
 
-### Issue 5: 建立 prompt 版本與評測紀錄
+### Issue 9: 建立 Prompt/Model 評測紀錄
 
-Labels：`stage-2`, `prompt`, `evaluation`
-
-Problem：prompt 已開始優化，但目前沒有版本紀錄，也不容易比較不同 prompt 的輸出品質。
+Labels：`stage-4`, `prompt`, `model`, `evaluation`
 
 Scope：
 
-- 將 prompt 從程式內抽出，或至少集中管理。
-- 建立 prompt version，例如 `finance-v1`、`finance-v2`。
-- 用同一集節目比較不同 prompt 的輸出。
+- 建立 prompt version。
+- 比較 2 到 3 組轉錄/分析模型。
+- 記錄品質、速度、成本與推薦設定。
 
 Acceptance Criteria：
 
-- [ ] 可以知道每份分析結果使用哪個 prompt version。
-- [ ] 至少保留 2 個 prompt 版本比較。
-- [ ] 有簡單評估表，記錄準確性、可讀性、成本與保守程度。
-
-### Issue 6: 比較轉錄與分析模型的 CP 值
-
-Labels：`stage-2`, `model`, `cost`
-
-Problem：目前預設使用 `whisper-1` 與 `gpt-4o-mini`，尚未比較其他組合。
-
-Scope：
-
-- 選 2 到 3 組轉錄/分析模型組合。
-- 用相同音檔測試輸出品質與成本。
-- 記錄建議預設組合。
-
-Acceptance Criteria：
-
+- [ ] 每份分析結果可追溯 prompt version。
 - [ ] 至少比較 2 組模型設定。
-- [ ] 記錄成本、速度與輸出品質。
 - [ ] 文件中有推薦設定與原因。
 
-### Issue 7: 強化錯誤處理與執行 log
+### Issue 10: 整合 NotebookLM 精簡稿
 
-Labels：`stage-2`, `stage-3`, `logging`
-
-Problem：目前單集失敗會盡量不中斷整批流程，但排查資訊仍不足。
+Labels：`stage-5`, `notebooklm`
 
 Scope：
 
-- 建立 `data/logs/`。
-- 記錄 RSS 抓取、下載、壓縮、轉錄、分析、寄信各步驟。
-- 將錯誤摘要寫入 digest 或 log。
+- 新增 `--write-notebooklm` 或類似參數。
+- 輸出到 `data/notebooklm/`。
 
 Acceptance Criteria：
 
-- [ ] 每次執行都有 log file。
-- [ ] 錯誤包含 source、episode、階段、錯誤訊息。
-- [ ] 單一 episode 失敗不影響其他 episode。
+- [ ] CLI 可選擇輸出 NotebookLM 精簡稿。
+- [ ] 檔名能對應 podcast、episode 與日期。
+- [ ] 內容保留主要脈絡並移除低資訊量片段。
 
-### Issue 8: 驗證 Windows 排程自動執行
+### Issue 11: 記錄音檔清理手動命令
 
-Labels：`stage-3`, `automation`, `windows`
-
-Problem：排程腳本存在，但尚未驗證每日自動執行是否成功。
+Labels：`stage-5`, `maintenance`
 
 Scope：
 
-- 使用 `scripts/Register-PodcastDigestTask.ps1` 註冊排程。
-- 測試指定時間自動執行。
-- 確認工作目錄、Python path、`.env` 讀取正常。
+- 規劃手動清理命令，不預設加入每日排程。
+- 清理超過 30 天的原始音檔、壓縮音檔與音檔切段。
+- 支援 dry-run 與 confirm。
 
 Acceptance Criteria：
 
-- [ ] Windows Task Scheduler 中成功建立任務。
-- [ ] 任務能自動產生 digest。
-- [ ] 任務失敗時可從 log 查原因。
-
-### Issue 9: 驗證 email 寄送流程
-
-Labels：`stage-3`, `email`
-
-Problem：寄信功能已存在，但尚未確認 Gmail SMTP 設定與寄送結果。
-
-Scope：
-
-- 補齊 `.env` SMTP 設定。
-- 使用 `--send-email` 測試寄送。
-- 確認收件內容格式可讀。
-
-Acceptance Criteria：
-
-- [ ] 成功寄出 digest email。
-- [ ] 收件者收到 UTF-8 中文內容。
-- [ ] 缺少 SMTP 設定時有清楚錯誤訊息。
-
-### Issue 10: 文件整理與第一次使用流程
-
-Labels：`docs`
-
-Problem：README 已有基礎說明，但目前新增了 roadmap、狀態、手動驗證產物與 prompt 規則，需要整理成清楚的第一次使用流程。
-
-Scope：
-
-- 更新 README。
-- 說明 `.env`、ffmpeg、OpenAI key、Gmail SMTP。
-- 補上常用指令與輸出檔案位置。
-
-Acceptance Criteria：
-
-- [ ] 新使用者可以照 README 完成 Stage 1 試跑。
-- [ ] 文件說明如何處理單一最新 episode。
-- [ ] 文件說明各資料夾用途。
+- [ ] README 或 roadmap 記錄清理命令。
+- [ ] dry-run 可列出將刪除檔案。
+- [ ] 實際刪除需明確 confirm。
 
 ## 建議優先順序
 
-1. Issue 1：先把手動成功流程整合回 CLI。
-2. Issue 2：補成本估算，完成 Stage 1 驗收。
-3. Issue 3：把 NotebookLM 精簡稿納入正式流程。
-4. Issue 7：補 log 與錯誤處理，讓後續擴頻道比較穩。
-5. Issue 4 到 6：進入 Stage 2，擴頻道並比較 prompt/model。
-6. Issue 8 到 9：最後做排程與 email 自動化。
+1. Issue 1 到 2：完成 Stage 1 驗證。
+2. Issue 3 到 4：完成 Reliability Gate。
+3. Issue 5 到 6：完成每日 email 交付主線。
+4. Issue 7：完成 Windows 排程與 7 天驗收。
+5. Issue 8 到 9：擴頻道與 prompt/model 評測。
+6. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。
