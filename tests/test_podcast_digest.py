@@ -69,6 +69,11 @@ def fake_openai(monkeypatch):
     monkeypatch.setitem(sys.modules, "openai", module)
 
 
+@pytest.fixture(autouse=True)
+def use_example_prompts(monkeypatch):
+    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+
+
 def fake_transcription_client():
     return types.SimpleNamespace(
         audio=types.SimpleNamespace(
@@ -179,6 +184,70 @@ def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_o
     assert Path(cost["log_path"]).exists()
 
 
+def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert not pd.STATE_PATH.exists()
+
+
+def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    sent = {}
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+
+    def send_email(config, subject, body):
+        sent["subject"] = subject
+        sent["body"] = body
+
+    monkeypatch.setattr(pd, "send_email", send_email)
+
+    result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert sent["subject"] == "[Podcast] 2026-06-17"
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    entry = state["processed"]["Good Feed:guid-1"]
+    assert entry["summary_source"] == "transcript"
+    assert entry["digest_date"] == "2026-06-17"
+    assert entry["delivery_status"] == "delivered"
+    assert "emailed_at" in entry
+
+
+def test_send_email_failure_prevents_state_update(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: (_ for _ in ()).throw(RuntimeError("SMTP exploded")))
+
+    with pytest.raises(RuntimeError, match="SMTP exploded"):
+        pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert not pd.STATE_PATH.exists()
+    assert (pd.OUTPUT_DIR / "2026-06-17.txt").exists()
+    assert (pd.COST_DIR / "2026-06-17.json").exists()
+
+
 def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
 
@@ -191,8 +260,9 @@ def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fa
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsummary")
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
-    result = pd.run_daily_digest(sample_args(), sample_config(), ZoneInfo("Asia/Taipei"))
+    result = pd.run_daily_digest(sample_args(send_email=True), sample_config(), ZoneInfo("Asia/Taipei"))
 
     assert result == 0
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
@@ -230,6 +300,184 @@ def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, 
     assert "[transcription] transcribing episode" in log_text
 
 
+def test_episode_without_audio_uses_description_only_summary(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Description Episode", "guid-description", "2026-06-17")
+    episode.audio_url = None
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    captured = {}
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+
+    def summarize_episode(client, episode, transcript, cost_tracker=None):
+        captured["transcript"] = transcript
+        return "description summary"
+
+    monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1],
+    )
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+
+    result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert captured["transcript"] == ""
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    entry = state["processed"]["Good Feed:guid-description"]
+    assert entry["summary_source"] == "description_only"
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "[description-only]" in digest
+    assert "description summary" in digest
+
+
+def test_transcription_failure_falls_back_to_description(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Fallback Episode", "guid-fallback", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    captured = {}
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+
+    def transcribe_episode(client, ep, max_mb, cost_tracker=None, run_logger=None):
+        raise RuntimeError("whisper exploded")
+
+    def summarize_episode(client, episode, transcript, cost_tracker=None):
+        captured["transcript"] = transcript
+        return "fallback summary"
+
+    monkeypatch.setattr(pd, "transcribe_episode", transcribe_episode)
+    monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1],
+    )
+
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+
+    result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert captured["transcript"] == ""
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    entry = state["processed"]["Good Feed:guid-fallback"]
+    assert entry["summary_source"] == "description_fallback"
+    assert entry["transcription_error"] == "whisper exploded"
+    assert entry["delivery_status"] == "delivered"
+    assert entry["digest_date"] == "2026-06-17"
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "[description-fallback]" in digest
+    assert "Transcription error: whisper exploded" in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["errors"] == []
+
+
+def test_episode_without_transcript_or_description_requires_manual_confirmation(
+    isolated_paths, fake_openai, monkeypatch
+):
+    failed = sample_episode("Good Feed", "Empty Episode", "guid-empty", "2026-06-17")
+    failed.audio_url = None
+    failed.description = ""
+    successful = sample_episode("Good Feed", "Successful Episode", "guid-success", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [failed, successful])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsummary")
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+
+    result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert "Good Feed:guid-success" in state["processed"]
+    assert "Good Feed:guid-empty" not in state["processed"]
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "Good Feed - Empty Episode [episode]: No transcript or usable RSS description; manual confirmation required." in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["episodes_summarized"] == 1
+    assert cost["errors"][0]["episode"] == "Empty Episode"
+
+
+def test_transcription_failure_without_description_is_manual_failure(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Broken Audio Episode", "guid-broken-audio", "2026-06-17")
+    episode.description = ""
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+
+    def transcribe_episode(client, ep, max_mb, cost_tracker=None, run_logger=None):
+        raise RuntimeError("audio decode failed")
+
+    monkeypatch.setattr(pd, "transcribe_episode", transcribe_episode)
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert not pd.STATE_PATH.exists()
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "audio decode failed" in digest
+    assert "manual confirmation required" in digest
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert cost["episodes_summarized"] == 0
+    assert cost["errors"][0]["reason"] == (
+        "Transcription failed (audio decode failed) and no usable RSS description; "
+        "manual confirmation required."
+    )
+
+
+def test_force_reprocess_upgrades_delivered_fallback_to_transcript_summary(
+    isolated_paths, fake_openai, monkeypatch
+):
+    episode = sample_episode("Good Feed", "Fallback Episode", "guid-fallback", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    pd.save_json(
+        pd.STATE_PATH,
+        {
+            "processed": {
+                "Good Feed:guid-fallback": {
+                    "source": "Good Feed",
+                    "title": "Fallback Episode",
+                    "guid": "guid-fallback",
+                    "pub_dt": episode.pub_dt.isoformat(),
+                    "processed_at": "2026-06-17T09:00:00+08:00",
+                    "summary_source": "description_fallback",
+                    "transcription_error": "old transcription error",
+                    "digest_date": "2026-06-17",
+                    "delivery_status": "delivered",
+                    "emailed_at": "2026-06-17T09:05:00+08:00",
+                }
+            }
+        },
+    )
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "fresh transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: f"summary from {transcript}")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1])
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+
+    result = pd.run_daily_digest(sample_args(send_email=True, force=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    entry = state["processed"]["Good Feed:guid-fallback"]
+    assert entry["summary_source"] == "transcript"
+    assert "transcription_error" not in entry
+    assert entry["delivery_status"] == "delivered"
+    assert entry["digest_date"] == "2026-06-17"
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    assert "summary from fresh transcript" in digest
+
+
 def test_episode_failure_does_not_block_other_episode(isolated_paths, fake_openai, monkeypatch):
     failed = sample_episode("Good Feed", "Failed Episode", "guid-failed", "2026-06-17")
     successful = sample_episode("Good Feed", "Successful Episode", "guid-success", "2026-06-17")
@@ -246,8 +494,9 @@ def test_episode_failure_does_not_block_other_episode(isolated_paths, fake_opena
 
     monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsuccessful summary")
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
-    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+    result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
