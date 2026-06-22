@@ -20,6 +20,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from analysis_backfill import backfill_episode_analyses
 from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
@@ -1180,6 +1181,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--analyze-audio", type=Path, help="Transcribe and analyze a local audio file.")
     parser.add_argument("--send-telegram-file", type=Path, help="Send a single local file as a Telegram attachment.")
     parser.add_argument("--telegram-caption", default="", help="Caption used with --send-telegram-file.")
+    parser.add_argument("--backfill-analyses", action="store_true", help="Import existing analysis artifacts into SQLite.")
     parser.add_argument("--audio-title", default="", help="Title used with --analyze-audio.")
     parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
     parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
@@ -1415,6 +1417,10 @@ def main() -> int:
     config = load_json(args.config, default={})
     validate_config(config)
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
+    if args.backfill_analyses:
+        result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
+        print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
+        return 0
     if args.latest_only:
         return process_single_episode_command(args, config, tz)
     return run_daily_digest(args, config, tz)

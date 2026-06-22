@@ -413,6 +413,54 @@ def test_main_sends_single_telegram_file_without_loading_config(tmp_path, monkey
     assert f"Telegram file sent: {attachment}" in capsys.readouterr().out
 
 
+def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "sources.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "timezone": "Asia/Taipei",
+                "email": {"recipient": "reader@example.test"},
+                "sources": [{"name": "Good Feed", "type": "podcast_rss", "url": "https://example.test/rss.xml"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data"
+    (data_dir / "digests").mkdir(parents=True)
+    (data_dir / "digests" / "2026-06-17.txt").write_text(
+        "### Good Feed - Episode 1\n\nepisode analysis",
+        encoding="utf-8",
+    )
+    pd.save_json(
+        data_dir / "state.json",
+        {
+            "processed": {
+                "Good Feed:guid-1": {
+                    "source": "Good Feed",
+                    "title": "Episode 1",
+                    "guid": "guid-1",
+                    "processed_at": "2026-06-17T09:00:00+08:00",
+                    "digest_date": "2026-06-17",
+                    "summary_source": "transcript",
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(pd, "DATA_DIR", data_dir)
+    monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.setattr(sys, "argv", ["podcast_digest.py", "--config", str(config_path), "--backfill-analyses"])
+
+    result = pd.main()
+
+    assert result == 0
+    assert "Backfilled episode analyses: imported=1, skipped=0" in capsys.readouterr().out
+    with sqlite3.connect(data_dir / "podcast_tracker.db") as connection:
+        count = connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0]
+    assert count == 1
+
+
 def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
 

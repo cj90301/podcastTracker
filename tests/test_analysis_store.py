@@ -53,3 +53,43 @@ def test_episode_analysis_store_initializes_and_upserts(tmp_path):
 
     assert episode_count == 1
     assert analysis_rows == [("updated analysis", "2026-06-17T09:00:00+08:00")]
+
+
+def test_episode_analysis_store_lists_period_records_with_generation_cutoff(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    episode = sample_episode()
+    store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="included",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T07:50:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-18",
+        )
+    )
+    store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=Episode(
+                source_name="Good Feed",
+                title="Late Episode",
+                guid="guid-late",
+                link="https://example.test/late",
+                pub_dt=datetime.fromisoformat("2026-06-18T08:00:00+08:00"),
+                description="episode description",
+                audio_url=None,
+                duration_seconds=None,
+            ),
+            analysis_text="too late",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T08:05:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-18",
+        )
+    )
+
+    rows = store.list_episode_analyses(
+        period_start=datetime.fromisoformat("2026-06-18T00:00:00+08:00"),
+        period_end=datetime.fromisoformat("2026-06-21T23:59:59+08:00"),
+        generated_at=datetime.fromisoformat("2026-06-18T08:00:00+08:00"),
+    )
+
+    assert [row.analysis_text for row in rows] == ["included"]

@@ -22,6 +22,21 @@ class EpisodeAnalysisRecord:
     cost_path: Path | None = None
     transcript_path: Path | None = None
     transcription_error: str | None = None
+    metadata: dict | None = None
+
+
+@dataclass
+class StoredEpisodeAnalysis:
+    id: int
+    episode_key: str
+    podcast_source: str
+    episode_title: str
+    episode_link: str
+    analysis_text: str
+    analysis_created_at: datetime
+    summary_source: str
+    digest_date: str
+    metadata: dict
 
 
 class EpisodeAnalysisStore:
@@ -140,11 +155,59 @@ class EpisodeAnalysisStore:
                     str(record.cost_path) if record.cost_path else None,
                     str(record.transcript_path) if record.transcript_path else None,
                     record.transcription_error,
-                    json.dumps({}, ensure_ascii=False),
+                    json.dumps(record.metadata or {}, ensure_ascii=False),
                     now,
                     now,
                 ),
             )
+
+    def list_episode_analyses(
+        self,
+        *,
+        period_start: datetime,
+        period_end: datetime,
+        generated_at: datetime,
+    ) -> list[StoredEpisodeAnalysis]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    ea.id,
+                    ea.episode_key,
+                    e.podcast_source,
+                    e.title,
+                    e.link,
+                    ea.analysis_text,
+                    ea.analysis_created_at,
+                    ea.summary_source,
+                    ea.digest_date,
+                    ea.metadata_json
+                FROM episode_analyses ea
+                JOIN episodes e ON e.episode_key = ea.episode_key
+                WHERE ea.analysis_created_at >= ?
+                  AND ea.analysis_created_at <= ?
+                  AND ea.analysis_created_at <= ?
+                ORDER BY ea.analysis_created_at, e.podcast_source, e.title
+                """,
+                (period_start.isoformat(), period_end.isoformat(), generated_at.isoformat()),
+            ).fetchall()
+
+        return [
+            StoredEpisodeAnalysis(
+                id=row[0],
+                episode_key=row[1],
+                podcast_source=row[2],
+                episode_title=row[3],
+                episode_link=row[4],
+                analysis_text=row[5],
+                analysis_created_at=datetime.fromisoformat(row[6]),
+                summary_source=row[7],
+                digest_date=row[8],
+                metadata=json.loads(row[9] or "{}"),
+            )
+            for row in rows
+        ]
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)
