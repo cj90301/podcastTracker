@@ -21,6 +21,7 @@
 
 - 已完成：使用 RSS 取得 Gooaye 股癌最新節目資訊。
 - 已完成：下載、壓縮、切段、轉錄與中文摘要。
+- 已完成：每日流程逐集執行分析，每集產生各自摘要；每日 digest 只組裝結果，不做跨集二次整合。
 - 已完成：輸出 UTF-8 TXT 分析結果。
 - 已實作，待驗證：`--source-name` 搭配 `--latest-only`。
 - 已實作，待驗證：單集與每日流程輸出成本 JSON。
@@ -75,7 +76,7 @@
 - 解析 episode 標題、發布時間、連結、音檔 URL。
 - 下載、壓縮與切段 Podcast 音檔。
 - 尋找 ffmpeg，支援 `.env`、portable ffmpeg、系統 PATH、`imageio-ffmpeg`。
-- 使用 OpenAI 進行音訊轉錄與繁體中文財經摘要。
+- 使用 OpenAI 逐集進行音訊轉錄與繁體中文財經摘要。
 - 輸出 UTF-8 TXT。
 - 指定單一 RSS source 並處理最新一集。
 - 輸出成本估算報告到 `data/costs/`。
@@ -104,6 +105,8 @@ Scope：
 
 - 驗證 `--source-name`、`--latest-only`、每日流程與 `--dry-run`。
 - 確認 digest、transcript、compressed audio、cost JSON 都會輸出。
+- 確認每日流程以 episode 為單位逐集呼叫分析，並為每集保留各自摘要區塊。
+- 確認每日 digest 不把多集摘要送入第二次模型整合，避免跨集混淆。
 - 確認每集摘要包含原始 episode link。
 
 Acceptance Criteria：
@@ -111,6 +114,7 @@ Acceptance Criteria：
 - [ ] 可用一行指令處理指定頻道最新一集。
 - [ ] 每日流程可輸出 digest TXT 與 cost JSON。
 - [ ] `--dry-run` 不更新 `data/state.json`。
+- [ ] 同日多集處理時，每集摘要各自分段呈現，不被合併改寫。
 - [ ] 每集摘要包含原始 link 或標示未提供。
 
 ### Issue 2: 驗證並文件化成本估算
@@ -173,6 +177,8 @@ Scope：
 - email 使用純文字 Markdown，不附檔。
 - 開頭 5 行內總覽。
 - 內容分為成功摘要、無新集數、失敗需人工確認。
+- 成功摘要區依 episode 分段呈現，直接使用每集已產生的摘要內容。
+- 不在 email 產生階段對多集摘要再做模型整合。
 - 沒有新集數也寄 email，列出所有追蹤頻道。
 - 部分失敗也寄 email。
 
@@ -181,6 +187,7 @@ Acceptance Criteria：
 - [ ] 每日 email 必定寄出，除非 SMTP 本身失敗。
 - [ ] 空摘要 email 列出所有已檢查頻道。
 - [ ] 部分失敗 email 包含成功、無新集、失敗三區。
+- [ ] 成功摘要區保留每集標題、原始 link 與該集摘要，不混入其他集內容。
 - [ ] `--dry-run --send-email` 只模擬 recipient、subject、body。
 
 ### Issue 6: 加入成本與集數警示門檻

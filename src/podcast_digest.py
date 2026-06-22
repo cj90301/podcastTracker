@@ -50,6 +50,10 @@ DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
 DEFAULT_SUMMARY_INPUT_USD_PER_1M = "0.15"
 DEFAULT_SUMMARY_OUTPUT_USD_PER_1M = "0.60"
+NS = {
+    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
+    "content": "http://purl.org/rss/1.0/modules/content/",
+}
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -145,6 +149,13 @@ class ProcessingError:
     def format(self) -> str:
         episode = self.episode or "(no episode)"
         return f"{self.source} - {episode} [{self.stage}]: {self.reason}"
+
+
+@dataclass
+class EpisodeSummaryResult:
+    summary: str
+    summary_source: str
+    transcription_error: str | None = None
 
 
 class RunLogger:
@@ -243,7 +254,7 @@ def load_prompt_templates() -> dict[str, str]:
         prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
 
     prompts = load_properties(prompt_path)
-    required = ["episode_analysis_prompt", "daily_digest_prompt"]
+    required = ["episode_analysis_prompt"]
     missing = [key for key in required if not prompts.get(key)]
     if missing:
         raise RuntimeError(f"Missing prompt template(s) in {prompt_path}: {', '.join(missing)}")
@@ -1017,6 +1028,80 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
     )
 
 
+def has_usable_description(episode: Episode) -> bool:
+    return bool(normalize_text(episode.description))
+
+
+def label_description_summary(summary: str, summary_source: str, transcription_error: str | None = None) -> str:
+    if summary_source == "transcript":
+        return summary
+
+    label = "[description-only]" if summary_source == "description_only" else "[description-fallback]"
+    lines = [label]
+    if transcription_error:
+        lines.append(f"Transcription error: {transcription_error}")
+    lines.append(summary)
+    return "\n".join(lines)
+
+
+def summarize_episode_for_digest(
+    client,
+    episode: Episode,
+    *,
+    transcribe_audio: bool,
+    max_mb: int,
+    cost_tracker: CostTracker,
+    run_logger: RunLogger,
+) -> EpisodeSummaryResult:
+    transcript = ""
+    transcription_error = None
+    if transcribe_audio and episode.audio_url:
+        run_logger.log("transcription", "transcribing episode", source=episode.source_name, episode=episode.title)
+        try:
+            transcript = transcribe_episode(
+                client,
+                episode,
+                max_mb=max_mb,
+                cost_tracker=cost_tracker,
+                run_logger=run_logger,
+            )
+        except Exception as exc:
+            transcription_error = sanitize_error(exc)
+            run_logger.log(
+                "transcription",
+                "transcription failed; checking description fallback",
+                source=episode.source_name,
+                episode=episode.title,
+                error=transcription_error,
+            )
+
+    if transcript.strip():
+        summary_source = "transcript"
+    elif has_usable_description(episode):
+        summary_source = "description_fallback" if transcription_error else "description_only"
+    else:
+        if transcription_error:
+            raise RuntimeError(
+                f"Transcription failed ({transcription_error}) and no usable RSS description; "
+                "manual confirmation required."
+            )
+        raise RuntimeError("No transcript or usable RSS description; manual confirmation required.")
+
+    run_logger.log(
+        "summary",
+        "summarizing episode",
+        source=episode.source_name,
+        episode=episode.title,
+        summary_source=summary_source,
+    )
+    summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    return EpisodeSummaryResult(
+        summary=label_description_summary(summary, summary_source, transcription_error),
+        summary_source=summary_source,
+        transcription_error=transcription_error,
+    )
+
+
 def build_daily_digest(
     client,
     target: date,
@@ -1026,36 +1111,22 @@ def build_daily_digest(
     if not episode_summaries:
         return f"# Podcast 財經摘要 - {target.isoformat()}\n\n今天沒有偵測到新集數。"
 
-    joined = []
+    sections = [f"# Podcast 財經摘要 - {target.isoformat()}", "", "## 成功摘要"]
     for episode, summary in episode_summaries:
-        joined.append(
-            f"## {episode.source_name} - {episode.title}\n"
+        link = episode.link or "原始連結未提供"
+        sections.append(
+            f"### {episode.source_name} - {episode.title}\n\n"
             f"發布：{episode.pub_dt.strftime('%Y-%m-%d %H:%M')}\n"
-            f"連結：{episode.link}\n\n{summary}"
+            f"原始連結：{link}\n\n"
+            f"{summary.strip()}"
         )
 
-    model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
-    prompt = render_prompt_template(
-        "daily_digest_prompt",
-        target_iso=target.isoformat(),
-        joined=chr(10).join(joined),
-    )
-
-    digest = call_openai_chat(
-        client,
-        model=model,
-        messages=[
-            {"role": "system", "content": "你是嚴謹的繁體中文財經編輯，擅長把長音訊整理成高訊號每日摘要。"},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.2,
-        cost_tracker=cost_tracker,
-    )
     links = []
     for episode, _summary in episode_summaries:
         link = episode.link or "原始連結未提供"
         links.append(f"- {episode.source_name} - {episode.title}: {link}")
-    return digest.rstrip() + "\n\n## 原始集數連結\n" + "\n".join(links)
+    sections.extend(["", "## 原始集數連結", "\n".join(links)])
+    return "\n\n".join(sections).rstrip()
 
 
 def send_email(config: dict, subject: str, body: str) -> None:
@@ -1171,33 +1242,36 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         client = OpenAI()
         cost_tracker = CostTracker()
         episode_summaries: list[tuple[Episode, str]] = []
+        pending_state_records: list[tuple[str, dict]] = []
 
         for episode in pending:
             print(f"Processing {episode.source_name}: {episode.title}")
             run_logger.log("episode", "processing started", source=episode.source_name, episode=episode.title)
             try:
-                transcript = ""
-                if transcribe_audio and episode.audio_url:
-                    run_logger.log("transcription", "transcribing episode", source=episode.source_name, episode=episode.title)
-                    transcript = transcribe_episode(
-                        client,
-                        episode,
-                        max_mb=max_mb,
-                        cost_tracker=cost_tracker,
-                        run_logger=run_logger,
-                    )
-                run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
-                summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
-                episode_summaries.append((episode, summary))
+                result = summarize_episode_for_digest(
+                    client,
+                    episode,
+                    transcribe_audio=transcribe_audio,
+                    max_mb=max_mb,
+                    cost_tracker=cost_tracker,
+                    run_logger=run_logger,
+                )
+                episode_summaries.append((episode, result.summary))
 
                 if not args.dry_run:
-                    processed[episode.key] = {
+                    state_record = {
                         "source": episode.source_name,
                         "title": episode.title,
                         "guid": episode.guid,
                         "pub_dt": episode.pub_dt.isoformat(),
                         "processed_at": datetime.now(tz).isoformat(),
+                        "digest_date": target.isoformat(),
+                        "delivery_status": "pending_email",
+                        "summary_source": result.summary_source,
                     }
+                    if result.transcription_error:
+                        state_record["transcription_error"] = result.transcription_error
+                    pending_state_records.append((episode.key, state_record))
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
             except Exception as exc:  # Keep the digest running even if one episode fails.
                 error = ProcessingError(
@@ -1263,8 +1337,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
             send_email(config, subject, digest)
             print(f"Email sent to {config['email']['recipient']}")
+            emailed_at = datetime.now(tz).isoformat()
+            for episode_key, state_record in pending_state_records:
+                state_record["emailed_at"] = emailed_at
+                state_record["delivery_status"] = "delivered"
+                processed[episode_key] = state_record
+            save_json(STATE_PATH, state)
 
-        save_json(STATE_PATH, state)
         print(f"Digest written to {output_path}")
         print(f"Cost report written to {cost_path}")
         print(f"Run log written to {run_logger.path}")
