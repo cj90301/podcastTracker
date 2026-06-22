@@ -39,6 +39,8 @@ Issue label: `ready-for-agent`
 4. 綜整模型一次處理該期間分析結果，抽出共同題材、共同公司、觀點差異與可追蹤問題。
 5. 綜整結果寫回 SQLite，並保留 Markdown/TXT artifact 供人工閱讀與除錯。
 
+Backfill / 回填是從既有 TXT/Markdown/JSON artifacts 重建或補齊 SQLite 的資料。回填不是重新分析，不應呼叫 OpenAI API。回填不得改變既有的 Analysis Created At；若 artifact 缺少時間資訊，才可使用檔案時間推測，並需標記 metadata quality 為 inferred 或等效欄位。
+
 ## Database Decision
 
 第一版使用本機 SQLite：
@@ -53,7 +55,7 @@ data/podcast_tracker.db
 
 - `episodes`: 節目、集數標題、guid、發布時間、原始連結、音檔 URL、source name。
 - `episode_analyses`: 分析全文、分析產生時間、summary source、prompt version、model、artifact paths、cost path。
-- `synthesis_reports`: 報告類型、期間起訖、產生時間、報告全文、email 精簡版、input analysis IDs、prompt version、model、cost metadata。
+- `synthesis_reports`: 報告類型、報告狀態、期間起訖、產生時間、網站完整版 Markdown、email 精簡版 Markdown、email subject、input analysis IDs、prompt version、model、cost metadata、email delivery metadata。
 - `topic_mentions`: canonical topic、顯示名稱、來源 report、來源 episode analysis、evidence snippet。
 - `company_mentions`: canonical company、顯示名稱、來源 report、來源 episode analysis、evidence snippet。
 - `company_aliases`: canonical company 與 alias，可由設定檔同步。
@@ -64,8 +66,15 @@ data/podcast_tracker.db
 - 週四 08:00 報告：本週一 00:00 到週三 23:59。
 - 時區固定 `Asia/Taipei`。
 - 期間篩選以 `episode_analyses.analysis_created_at` 為準。
+- 排程綜整報告只納入報告產生當下已完成並已寫入 SQLite 的 episode analyses；仍在處理中的 episode 不等待。
+- 若 episode analysis 在排程報告產生後才完成，應進入下一期報告，不回頭修改已寄出的排程報告。
+- 手動重跑可產生 ad-hoc synthesis report，但不覆蓋原排程報告，除非使用者明確指定 regenerate。
+- 若報告期間沒有任何可綜整的 episode analysis，仍應產生 empty scheduled synthesis report 並寄出精簡 email，作為排程有執行的交付訊號。
+- 若資料庫查詢成功但模型綜整失敗，應寫入 failed scheduled synthesis report 並寄出 failure notice email。failed report 應記錄期間、原本要處理的 episode analysis 數量與錯誤摘要，但不得寫入 `topic_mentions` 或 `company_mentions`。
 - 共同題材與共同公司至少需被 2 集不同 episode 提到才列入主要區塊。
+- 2 個 episode 的門檻應在 normalization/grouping 後計算；例如 `台積電`、`TSMC`、`2330` 合併後可形成同一個共同公司。
 - 同一節目不同 episode 重複提到也算共同，但報告需標示 `episode_count` 與 `source_count`。
+- 共同題材與共同公司的排序優先看 `source_count`，再看 `episode_count`，同分時才由模型依市場重要性、討論強度與具體性排序。
 - 只被 1 集提到但重要的項目可放入「單集但值得追蹤」區。
 - 每個題材或公司都必須列出來源節目、集數、分析日期與原始 episode link。
 
@@ -100,6 +109,8 @@ Email 是 5 分鐘讀完的精簡版：
 - 單集分析全文。
 - 依公司搜尋、依題材搜尋、依節目篩選。
 - prompt version、model 與成本 metadata。
+- metadata 應可查看但不放在主閱讀區；第一版可用折疊區塊呈現。
+- 未標準化公司候選清單，方便之後手動補進 `config/company_aliases.json`。
 
 ## Company and Topic Normalization
 
@@ -150,7 +161,29 @@ config/company_aliases.json
 - `/topics`: 題材列表與提及次數。
 - `/topics/{topic}`: 題材被哪些報告與 episode 提到。
 
-第一版網站只讀。alias 修正先透過 `config/company_aliases.json`，第二版再考慮管理頁。
+第一版網站只讀。alias 修正先透過 `config/company_aliases.json`，第二版再考慮管理頁。第一版可顯示未標準化公司候選，但不提供網站內編輯。
+
+單集分析頁應提供 summary source、analysis created at、prompt version、model 與 cost path。綜整報告頁應提供 report status、period、generated at、prompt version、model、input analysis count、estimated cost 與 email delivery status。
+
+## Report and Email Status
+
+Report generation status and email delivery status are separate.
+
+Report status:
+
+- `completed`: The synthesis report was generated successfully.
+- `empty`: The scheduled report ran, but no episode analyses were available for the period.
+- `failed`: The scheduled report ran, but synthesis failed.
+
+Email delivery metadata:
+
+- `email_subject`
+- `email_markdown`
+- `email_delivery_status`
+- `emailed_at`
+- `email_error`
+
+A completed or empty report can still have failed email delivery. A failed report can still send a failure notice email.
 
 ## Implementation Order
 
@@ -173,6 +206,8 @@ config/company_aliases.json
 - [ ] 每個共同題材與公司都列出來源節目、集數、分析日期與 episode link。
 - [ ] 綜整報告寫入 SQLite 並輸出可讀 Markdown/TXT。
 - [ ] 週一/週四 email 提供精簡版，網站提供完整可追溯版。
+- [ ] 沒有可綜整資料時仍產生 empty scheduled synthesis report，並可在網站歷史列表查到。
+- [ ] 綜整失敗時仍寫入 failed scheduled synthesis report，寄出 failure notice email，且不產生 topic/company mentions。
 - [ ] 本機網站可查看最新報告、歷史報告、逐集分析、公司與題材頁。
 - [ ] 第一版不需要公開部署或登入。
 
@@ -186,4 +221,3 @@ config/company_aliases.json
 - 測試 company alias normalization，例如 `TSMC`、`2330`、`台積電` 合併。
 - 測試本機網站主要頁面可讀取 SQLite 並顯示空狀態。
 - 測試 email 精簡版與網站完整版使用同一份 `synthesis_reports` 來源。
-
