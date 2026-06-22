@@ -1,5 +1,6 @@
 import argparse
 import json
+import sqlite3
 import sys
 import types
 from datetime import datetime
@@ -59,6 +60,7 @@ def sample_config():
 @pytest.fixture
 def isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(pd, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", tmp_path / "data" / "podcast_tracker.db")
     monkeypatch.setattr(pd, "STATE_PATH", tmp_path / "data" / "state.json")
     monkeypatch.setattr(pd, "OUTPUT_DIR", tmp_path / "data" / "digests")
     monkeypatch.setattr(pd, "AUDIO_DIR", tmp_path / "data" / "audio")
@@ -237,12 +239,43 @@ def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_o
 
     assert result == 0
     assert not pd.STATE_PATH.exists()
+    assert not pd.ANALYSIS_DB_PATH.exists()
     assert (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8").count("https://example.test/ep") == 1
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_found"] == 2
     assert cost["episodes_pending"] == 2
     assert cost["episodes_summarized"] == 2
     assert Path(cost["log_path"]).exists()
+
+
+def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "episode analysis")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        episode_row = connection.execute(
+            "SELECT episode_key, podcast_source, title FROM episodes"
+        ).fetchone()
+        analysis_row = connection.execute(
+            """
+            SELECT episode_key, analysis_text, summary_source, digest_date, digest_path, cost_path
+            FROM episode_analyses
+            """
+        ).fetchone()
+
+    assert episode_row == ("Good Feed:guid-1", "Good Feed", "Episode 1")
+    assert analysis_row[0:4] == ("Good Feed:guid-1", "episode analysis", "transcript", "2026-06-17")
+    assert analysis_row[4].endswith("2026-06-17.txt")
+    assert analysis_row[5].endswith("2026-06-17.json")
 
 
 def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai, monkeypatch):
