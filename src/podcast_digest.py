@@ -27,6 +27,11 @@ from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
 from text_utils import HTMLTextExtractor
 
+NS = {
+    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
+    "content": "http://purl.org/rss/1.0/modules/content/",
+}
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
 PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
