@@ -2,9 +2,11 @@
 
 ## 成功標準
 
-主線成功標準是「每天自動寄出 Podcast 財經摘要 email」。NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞每日寄信主線。
+主線成功標準是「每天自動寄出 Podcast 財經摘要 email」。新增產品目標是「每週一、四早上 08:00 產生期間綜整報告，並用本機網站隨時查看分析與綜整結果」。NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞每日寄信主線。
 
 每日 email 使用純文字 Markdown，不附檔。開頭需有 5 行以內總覽，至少包含成功摘要數、無新集數頻道數、失敗需確認數、預估總成本與整體狀態。成功摘要需依 episode 分段呈現，每集各自執行分析 prompt，不再把多集摘要送進第二次跨集整合。
+
+每日 digest 不被週一/週四綜整取代。每日流程負責逐集分析與資料收集；週一/週四綜整是第二層報告，用已產生的逐集分析整理共同題材、共同公司、觀點差異與來源 episode。
 
 ## Stage 0: 文件與環境清理
 
@@ -104,6 +106,33 @@
 - email 可包含正常摘要、無新集數報告或部分失敗報告。
 - 7 天內若 SMTP 失敗、排程未啟動、state 誤更新或無 email，Stage 3 不算完成。
 
+## Stage 3.5: 週一/週四綜整與本機網站
+
+目標是把每日逐集分析沉澱成可查詢資料庫，並在週一、週四產生真正值得閱讀的期間綜整報告。
+
+### 工作項目
+
+- 新增本機 SQLite：`data/podcast_tracker.db`。
+- 每日逐集分析完成後寫入 `episodes` 與 `episode_analyses`，並保留既有 TXT/JSON artifact。
+- 新增 backfill/import 指令，將既有 `data/digests/` 與成本 artifact 匯入資料庫。
+- 週一 08:00 產生上週四 00:00 到週日 23:59 的綜整報告。
+- 週四 08:00 產生本週一 00:00 到週三 23:59 的綜整報告。
+- 報告期間以分析產生時間為準，時區固定 `Asia/Taipei`。
+- 綜整報告列出共同題材、共同公司、來源節目、來源集數、分析日期與原始 link。
+- 共同題材與共同公司至少需被 2 個 episode 提到；只被 1 集提到但重要者可放入「單集但值得追蹤」區。
+- 週一/週四 email 提供精簡版，網站保存完整可追溯版。
+- 第一版本機網站使用 FastAPI + Jinja/HTMX + SQLite，先只讀。
+- 公司標準化先用 `config/company_aliases.json`，題材標準化後續再建立 taxonomy。
+
+### 驗收標準
+
+- 每日逐集分析完成後可在 SQLite 查到 episode 與 analysis metadata。
+- 可用指令匯入既有分析結果。
+- 週一/週四期間計算有測試涵蓋。
+- 綜整報告每個共同題材與公司都可追溯來源 episode。
+- 本機網站可查看最新綜整、歷史綜整、逐集分析、公司與題材頁。
+- 第一版不需要公開部署、登入或網站編輯功能。
+
 ## Stage 4: 擴頻道與 Prompt/Model 評測
 
 目標是在每日交付穩定後，擴充追蹤範圍並改善摘要品質與成本。
@@ -155,4 +184,8 @@
 - 多集摘要測試：確認每集各自呼叫摘要流程，且每日 digest 不做二次模型整合。
 - description fallback 與完全失敗不寫 state 測試。
 - cost JSON schema 與警示門檻測試。
+- 週一/週四報告期間計算測試，包含跨週與 `Asia/Taipei`。
+- SQLite 初始化、每日分析寫入與 backfill/import 測試。
+- company alias normalization 測試，例如 `TSMC`、`2330`、`台積電` 合併。
+- 本機網站主要頁面空狀態與資料顯示測試。
 - 缺少 OpenAI key、SMTP 設定或 ffmpeg 時，錯誤訊息需清楚可行動。

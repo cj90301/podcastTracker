@@ -4,7 +4,7 @@
 
 ## 目前階段
 
-目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
+目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。新增產品目標為：**每週一、四早上 08:00 產生期間綜整報告，並用本機網站隨時查看分析與綜整結果**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
 
 目前處於 **Stage 1: 單集與每日 Digest 穩定產出** 後段，並準備進入 **Stage 1.8: Reliability Gate**。
 
@@ -49,6 +49,17 @@
 - 已存在：Windows 排程註冊腳本 `scripts/Register-PodcastDigestTask.ps1`。
 - 待驗證：排程可在本機每天穩定執行。
 - 待驗證：連續 7 天每日收到 email。
+
+### Stage 3.5: 週一/週四綜整與本機網站
+
+- 已決策：每日 digest 不被取代，仍作為逐集分析與資料收集管線。
+- 已決策：週一/週四綜整以每日逐集分析後產生的內容為資料來源。
+- 已決策：週一 08:00 報告涵蓋上週四 00:00 到週日 23:59；週四 08:00 報告涵蓋本週一 00:00 到週三 23:59，時區為 `Asia/Taipei`。
+- 已決策：報告期間以分析結果產生時間為準，不以 episode 發布日為準。
+- 已決策：第一版使用本機 SQLite 與本機網站，之後保留對外部署路徑。
+- 待執行：新增 SQLite schema，保存 episode、逐集分析、綜整報告、題材與公司來源。
+- 待執行：新增週一/週四綜整流程與 email 精簡版。
+- 待執行：新增 FastAPI + Jinja/HTMX 本機網站。
 
 ### Stage 4: 擴頻道與 Prompt/Model 評測
 
@@ -223,6 +234,28 @@ Acceptance Criteria：
 - [ ] 每天執行結果有 log 可查。
 - [ ] 7 天內無 SMTP 失敗、排程未啟動、state 誤更新或漏信。
 
+### Issue 7.5: 建立週一/週四綜整與本機網站
+
+Labels：`stage-3.5`, `synthesis`, `web`, `database`
+
+Scope：
+
+- 新增 SQLite schema，讓每日逐集分析結果可被查詢與追溯。
+- 新增 backfill/import 指令，匯入既有分析 artifact。
+- 新增週一/週四期間計算與綜整報告產生流程。
+- 綜整報告列出共同題材、共同公司，以及來源節目與集數。
+- 新增本機網站查看最新綜整、歷史綜整、逐集分析、公司與題材頁。
+- 週一/週四 email 寄出精簡版，網站保存完整可追溯版。
+
+Acceptance Criteria：
+
+- [ ] 每日逐集分析完成後寫入 SQLite，並保留原本 TXT/JSON artifact。
+- [ ] 週一/週四報告期間符合 PRD 規則，且以分析產生時間為準。
+- [ ] 共同題材與共同公司至少需有 2 個 episode 來源。
+- [ ] 每個題材與公司都列出來源節目、集數、分析日期與原始 link。
+- [ ] 本機網站可查看最新報告、歷史報告與單集分析全文。
+- [ ] 週一/週四 email 提供 5 分鐘可讀的精簡版。
+
 ### Issue 8: 擴充 RSS 頻道設定到 5 到 10 個
 
 Labels：`stage-4`, `config`
@@ -292,5 +325,6 @@ Acceptance Criteria：
 2. Issue 3 到 4：完成 Reliability Gate。
 3. Issue 5 到 6：完成每日 email 交付主線。
 4. Issue 7：完成 Windows 排程與 7 天驗收。
-5. Issue 8 到 9：擴頻道與 prompt/model 評測。
-6. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。
+5. Issue 7.5：建立週一/週四綜整與本機網站。
+6. Issue 8 到 9：擴頻道與 prompt/model 評測。
+7. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。
