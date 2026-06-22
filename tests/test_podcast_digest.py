@@ -284,6 +284,77 @@ def test_send_email_failure_prevents_state_update(isolated_paths, fake_openai, m
     assert (pd.COST_DIR / "2026-06-17.json").exists()
 
 
+def test_send_telegram_file_posts_file_attachment(tmp_path, monkeypatch):
+    attachment = tmp_path / "analysis.txt"
+    attachment.write_text("analysis body", encoding="utf-8")
+    captured = {}
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123456")
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self):
+            return b'{"ok":true}'
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["headers"] = dict(request.header_items())
+        captured["body"] = request.data
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(pd.urllib.request, "urlopen", fake_urlopen)
+
+    pd.send_telegram_file(attachment, caption="analysis ready")
+
+    body = captured["body"]
+    assert captured["url"] == "https://api.telegram.org/bottelegram-token/sendDocument"
+    assert captured["timeout"] == 120
+    assert captured["headers"]["Content-type"].startswith("multipart/form-data; boundary=")
+    assert b'name="chat_id"' in body
+    assert b"123456" in body
+    assert b'name="caption"' in body
+    assert b"analysis ready" in body
+    assert b'name="document"; filename="analysis.txt"' in body
+    assert b"analysis body" in body
+
+
+def test_main_sends_single_telegram_file_without_loading_config(tmp_path, monkeypatch, capsys):
+    attachment = tmp_path / "analysis.txt"
+    attachment.write_text("analysis body", encoding="utf-8")
+    sent = {}
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "podcast_digest.py",
+            "--send-telegram-file",
+            str(attachment),
+            "--telegram-caption",
+            "analysis ready",
+        ],
+    )
+
+    def send_telegram_file(file_path, caption=""):
+        sent["file_path"] = file_path
+        sent["caption"] = caption
+
+    monkeypatch.setattr(pd, "send_telegram_file", send_telegram_file)
+
+    result = pd.main()
+
+    assert result == 0
+    assert sent == {"file_path": attachment, "caption": "analysis ready"}
+    assert f"Telegram file sent: {attachment}" in capsys.readouterr().out
+
+
 def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
 

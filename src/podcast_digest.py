@@ -4,6 +4,7 @@ import argparse
 import base64
 import contextlib
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -647,6 +648,12 @@ def compress_audio_command(audio_path: Path) -> int:
     return 0
 
 
+def send_telegram_file_command(file_path: Path, caption: str = "") -> int:
+    send_telegram_file(file_path, caption=caption)
+    print(f"Telegram file sent: {file_path}")
+    return 0
+
+
 def analyze_audio_command(args: argparse.Namespace) -> int:
     audio_path = args.analyze_audio
     if not audio_path.exists():
@@ -1156,6 +1163,64 @@ def send_email(config: dict, subject: str, body: str) -> None:
         smtp.send_message(message)
 
 
+def _multipart_form_data(fields: dict[str, str], files: dict[str, Path]) -> tuple[bytes, str]:
+    boundary = f"podcast-digest-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+    body = bytearray()
+
+    for name, value in fields.items():
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        body.extend(str(value).encode("utf-8"))
+        body.extend(b"\r\n")
+
+    for name, path in files.items():
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(
+            (
+                f'Content-Disposition: form-data; name="{name}"; filename="{path.name}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode("utf-8")
+        )
+        body.extend(path.read_bytes())
+        body.extend(b"\r\n")
+
+    body.extend(f"--{boundary}--\r\n".encode("utf-8"))
+    return bytes(body), boundary
+
+
+def send_telegram_file(file_path: Path, caption: str = "") -> None:
+    if not file_path.exists():
+        raise RuntimeError(f"Telegram attachment not found: {file_path}")
+    if not file_path.is_file():
+        raise RuntimeError(f"Telegram attachment must be a file: {file_path}")
+
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    missing = [name for name, value in {
+        "TELEGRAM_BOT_TOKEN": bot_token,
+        "TELEGRAM_CHAT_ID": chat_id,
+    }.items() if not value]
+    if missing:
+        raise RuntimeError(f"Missing Telegram settings: {', '.join(missing)}")
+
+    fields = {"chat_id": chat_id}
+    if caption:
+        fields["caption"] = caption
+    body, boundary = _multipart_form_data(fields, {"document": file_path})
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{bot_token}/sendDocument",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if not payload.get("ok"):
+        description = payload.get("description", "Telegram sendDocument failed.")
+        raise RuntimeError(description)
+
+
 def create_run_logger(target: date) -> RunLogger:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return RunLogger(LOG_DIR / f"{target.isoformat()}-{timestamp}.log")
@@ -1175,6 +1240,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
     parser.add_argument("--compress-audio", type=Path, help="Compress a local audio file for transcription.")
     parser.add_argument("--analyze-audio", type=Path, help="Transcribe and analyze a local audio file.")
+    parser.add_argument("--send-telegram-file", type=Path, help="Send a single local file as a Telegram attachment.")
+    parser.add_argument("--telegram-caption", default="", help="Caption used with --send-telegram-file.")
     parser.add_argument("--audio-title", default="", help="Title used with --analyze-audio.")
     parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
     parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
@@ -1370,6 +1437,9 @@ def main() -> int:
 
     if args.compress_audio:
         return compress_audio_command(args.compress_audio)
+
+    if args.send_telegram_file:
+        return send_telegram_file_command(args.send_telegram_file, caption=args.telegram_caption)
 
     if args.analyze_audio:
         return analyze_audio_command(args)
