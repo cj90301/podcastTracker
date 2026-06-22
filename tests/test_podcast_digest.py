@@ -15,7 +15,8 @@ import podcast_digest as pd
 
 @pytest.fixture(autouse=True)
 def use_committed_prompt_example(monkeypatch):
-    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+    monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
 
 
 def sample_episode(source: str, title: str, guid: str, day: str, link: str = "https://example.test/ep"):
@@ -76,7 +77,8 @@ def fake_openai(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def use_example_prompts(monkeypatch):
-    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+    monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
 
 
 def fake_transcription_client():
@@ -101,6 +103,29 @@ def test_validate_config_rejects_actionable_source_errors():
     assert "Invalid config" in message
     assert "sources[1].name" in message
     assert "sources[1].url must start with http:// or https://" in message
+
+
+def test_load_prompt_templates_reads_yaml_example(monkeypatch):
+    monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
+
+    prompts = pd.load_prompt_templates()
+
+    assert "episode_analysis_prompt" in prompts
+    assert "scheduled_synthesis_system_prompt" in prompts
+    assert "scheduled_synthesis_report_prompt" in prompts
+    assert "\\n" not in prompts["scheduled_synthesis_report_prompt"]
+    assert "Episode Analyses" in prompts["scheduled_synthesis_report_prompt"]
+
+
+def test_load_prompt_templates_keeps_legacy_properties_override(monkeypatch):
+    monkeypatch.delenv("ANALYSIS_PROMPTS_YAML", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+
+    prompts = pd.load_prompt_templates()
+
+    assert "episode_analysis_prompt" in prompts
+    assert "Podcast" in prompts["episode_analysis_prompt"]
 
 
 def test_build_daily_digest_always_appends_episode_links(monkeypatch):

@@ -35,6 +35,8 @@ NS = {
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
+PROMPT_YAML_PATH = ROOT / "config" / "analysis_prompts.yaml"
+PROMPT_YAML_EXAMPLE_PATH = ROOT / "config" / "analysis_prompts.yaml.example"
 PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
 PROMPT_PROPERTIES_EXAMPLE_PATH = ROOT / "config" / "analysis-prompts.properties.example"
 DATA_DIR = ROOT / "data"
@@ -249,12 +251,75 @@ def load_properties(path: Path) -> dict[str, str]:
     return properties
 
 
+def load_simple_yaml(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+
+    values: dict[str, str] = {}
+    lines = path.read_text(encoding="utf-8").splitlines()
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        line = raw_line.strip()
+        index += 1
+        if not line or line.startswith("#"):
+            continue
+
+        match = re.match(r"^([A-Za-z0-9_]+):(?:\s*(.*))?$", raw_line)
+        if not match:
+            raise RuntimeError(f"Invalid YAML line {index} in {path}: expected key: value.")
+
+        key = match.group(1)
+        value = (match.group(2) or "").strip()
+        if value in {"|", "|-"}:
+            block_lines: list[str] = []
+            while index < len(lines):
+                block_line = lines[index]
+                if re.match(r"^[A-Za-z0-9_]+:", block_line):
+                    break
+                index += 1
+                if block_line.startswith("  "):
+                    block_lines.append(block_line[2:])
+                elif not block_line.strip():
+                    block_lines.append("")
+                else:
+                    raise RuntimeError(
+                        f"Invalid YAML block line {index} in {path}: expected two-space indentation."
+                    )
+            values[key] = "\n".join(block_lines).rstrip("\n") if value == "|-" else "\n".join(block_lines) + "\n"
+            continue
+
+        if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def load_prompt_file(path: Path) -> dict[str, str]:
+    suffixes = {suffix.lower() for suffix in path.suffixes}
+    if suffixes & {".yaml", ".yml"}:
+        return load_simple_yaml(path)
+    return load_properties(path)
+
+
 def load_prompt_templates() -> dict[str, str]:
-    prompt_path = Path(os.getenv("ANALYSIS_PROMPT_PROPERTIES", PROMPT_PROPERTIES_PATH))
-    if not prompt_path.exists() and prompt_path == PROMPT_PROPERTIES_PATH:
+    yaml_override = os.getenv("ANALYSIS_PROMPTS_YAML")
+    legacy_properties_override = os.getenv("ANALYSIS_PROMPT_PROPERTIES")
+
+    if yaml_override:
+        prompt_path = Path(yaml_override)
+    elif legacy_properties_override:
+        prompt_path = Path(legacy_properties_override)
+    elif PROMPT_YAML_PATH.exists():
+        prompt_path = PROMPT_YAML_PATH
+    elif PROMPT_YAML_EXAMPLE_PATH.exists():
+        prompt_path = PROMPT_YAML_EXAMPLE_PATH
+    elif PROMPT_PROPERTIES_PATH.exists():
+        prompt_path = PROMPT_PROPERTIES_PATH
+    else:
         prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
 
-    prompts = load_properties(prompt_path)
+    prompts = load_prompt_file(prompt_path)
     required = ["episode_analysis_prompt"]
     missing = [key for key in required if not prompts.get(key)]
     if missing:
