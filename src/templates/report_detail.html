@@ -14,7 +14,14 @@
   <div><dt>Prompt</dt><dd>{{ report.prompt_version or "未記錄" }}</dd></div>
   <div><dt>Model</dt><dd>{{ report.model or "未記錄" }}</dd></div>
   <div><dt>Estimated Cost</dt><dd>{{ report.cost_metadata.total_estimated_usd if report.cost_metadata.total_estimated_usd is defined else "未記錄" }}</dd></div>
-  <div><dt>Email Delivery</dt><dd>尚未串接</dd></div>
+  <div>
+    <dt>Email Delivery</dt>
+    <dd>
+      {{ report.email_delivery_status or "not_sent" }}
+      {% if report.emailed_at %}<br>{{ report.emailed_at }}{% endif %}
+      {% if report.email_error %}<br>{{ report.email_error }}{% endif %}
+    </dd>
+  </div>
 </dl>
 {% if report.error_summary %}
   <section class="notice">錯誤摘要：{{ report.error_summary }}</section>

@@ -56,6 +56,9 @@ class SynthesisReportRecord:
     cost_metadata: dict | None = None
     error_summary: str | None = None
     output_path: Path | None = None
+    email_delivery_status: str = "not_sent"
+    emailed_at: datetime | None = None
+    email_error: str | None = None
 
 
 @dataclass
@@ -76,6 +79,9 @@ class StoredSynthesisReport:
     cost_metadata: dict
     error_summary: str | None
     output_path: Path | None
+    email_delivery_status: str
+    emailed_at: datetime | None
+    email_error: str | None
 
 
 @dataclass
@@ -162,6 +168,9 @@ class EpisodeAnalysisStore:
                     cost_metadata_json TEXT NOT NULL DEFAULT '{}',
                     error_summary TEXT,
                     output_path TEXT,
+                    email_delivery_status TEXT NOT NULL DEFAULT 'not_sent',
+                    emailed_at TEXT,
+                    email_error TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -214,6 +223,9 @@ class EpisodeAnalysisStore:
                 );
                 """
             )
+            self._ensure_column(connection, "synthesis_reports", "email_delivery_status", "TEXT NOT NULL DEFAULT 'not_sent'")
+            self._ensure_column(connection, "synthesis_reports", "emailed_at", "TEXT")
+            self._ensure_column(connection, "synthesis_reports", "email_error", "TEXT")
 
     def save_episode_analysis(self, record: EpisodeAnalysisRecord) -> None:
         self.initialize()
@@ -350,9 +362,10 @@ class EpisodeAnalysisStore:
                     website_markdown, email_markdown, email_subject,
                     input_analysis_ids_json, input_analysis_count, prompt_version,
                     model, cost_metadata_json, error_summary, output_path,
+                    email_delivery_status, emailed_at, email_error,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.report_type,
@@ -370,6 +383,9 @@ class EpisodeAnalysisStore:
                     json.dumps(record.cost_metadata or {}, ensure_ascii=False),
                     record.error_summary,
                     str(record.output_path) if record.output_path else None,
+                    record.email_delivery_status,
+                    record.emailed_at.isoformat() if record.emailed_at else None,
+                    record.email_error,
                     now,
                     now,
                 ),
@@ -385,7 +401,8 @@ class EpisodeAnalysisStore:
                     id, report_type, status, period_start, period_end, generated_at,
                     website_markdown, email_markdown, email_subject,
                     input_analysis_ids_json, input_analysis_count, prompt_version,
-                    model, cost_metadata_json, error_summary, output_path
+                    model, cost_metadata_json, error_summary, output_path,
+                    email_delivery_status, emailed_at, email_error
                 FROM synthesis_reports
                 ORDER BY generated_at, id
                 """
@@ -409,9 +426,44 @@ class EpisodeAnalysisStore:
                 cost_metadata=json.loads(row[13] or "{}"),
                 error_summary=row[14],
                 output_path=Path(row[15]) if row[15] else None,
+                email_delivery_status=row[16],
+                emailed_at=datetime.fromisoformat(row[17]) if row[17] else None,
+                email_error=row[18],
             )
             for row in rows
         ]
+
+    def get_synthesis_report(self, report_id: int) -> StoredSynthesisReport | None:
+        return next((report for report in self.list_synthesis_reports() if report.id == report_id), None)
+
+    def update_synthesis_email_delivery(
+        self,
+        report_id: int,
+        *,
+        status: str,
+        emailed_at: datetime | None = None,
+        email_error: str | None = None,
+    ) -> None:
+        self.initialize()
+        now = datetime.now(emailed_at.tzinfo if emailed_at else None).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE synthesis_reports
+                SET email_delivery_status = ?,
+                    emailed_at = ?,
+                    email_error = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    emailed_at.isoformat() if emailed_at else None,
+                    email_error,
+                    now,
+                    report_id,
+                ),
+            )
 
     def save_mentions(
         self,
@@ -608,3 +660,14 @@ class EpisodeAnalysisStore:
         connection = sqlite3.connect(self.path)
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    def _ensure_column(
+        self,
+        connection: sqlite3.Connection,
+        table: str,
+        column: str,
+        definition: str,
+    ) -> None:
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")

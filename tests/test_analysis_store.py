@@ -198,3 +198,30 @@ def test_episode_analysis_store_persists_mentions_with_source_references(tmp_pat
     assert mentions["companies"][0].canonical_name == "台積電"
     assert mentions["companies"][0].aliases == ["2330", "TSMC"]
     assert mentions["companies"][0].source_references[0].episode_analysis_id == 2
+
+
+def test_synthesis_email_delivery_status_is_separate_from_report_status(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    report_id = store.save_synthesis_report(
+        SynthesisReportRecord(
+            report_type="monday",
+            status="completed",
+            period_start=datetime.fromisoformat("2026-06-18T00:00:00+08:00"),
+            period_end=datetime.fromisoformat("2026-06-21T23:59:59+08:00"),
+            generated_at=datetime.fromisoformat("2026-06-22T08:00:00+08:00"),
+            website_markdown="# report",
+            email_markdown="# email",
+            email_subject="subject",
+            input_analysis_ids=[1],
+            input_analysis_count=1,
+        )
+    )
+
+    store.update_synthesis_email_delivery(report_id, status="failed", email_error="SMTP exploded")
+
+    report = store.get_synthesis_report(report_id)
+    assert report is not None
+    assert report.status == "completed"
+    assert report.email_delivery_status == "failed"
+    assert report.email_error == "SMTP exploded"
+    assert report.emailed_at is None

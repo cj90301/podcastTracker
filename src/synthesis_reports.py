@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,13 +49,14 @@ def generate_scheduled_synthesis_report(
 
     if not analyses:
         website_markdown = build_empty_markdown(period)
+        email_markdown = build_empty_email_markdown(period)
         return save_report_result(
             store=store,
             period=period,
             output_path=output_path,
             status="empty",
             website_markdown=website_markdown,
-            email_markdown=website_markdown,
+            email_markdown=email_markdown,
             email_subject=email_subject,
             input_analysis_ids=[],
             input_analysis_count=0,
@@ -82,13 +84,18 @@ def generate_scheduled_synthesis_report(
     except Exception as exc:
         error_summary = str(exc)
         website_markdown = build_failed_markdown(period, input_count=len(input_ids), error_summary=error_summary)
+        email_markdown = build_failed_email_markdown(
+            period,
+            input_count=len(input_ids),
+            error_summary=error_summary,
+        )
         return save_report_result(
             store=store,
             period=period,
             output_path=output_path,
             status="failed",
             website_markdown=website_markdown,
-            email_markdown=website_markdown,
+            email_markdown=email_markdown,
             email_subject=email_subject,
             input_analysis_ids=input_ids,
             input_analysis_count=len(input_ids),
@@ -100,6 +107,14 @@ def generate_scheduled_synthesis_report(
     payload = mention_payload
     if payload is None and mention_extractor is not None:
         payload = mention_extractor(analyses=analyses, website_markdown=website_markdown)
+    mentions = build_common_mentions(payload, analysis_lookup=analysis_lookup(analyses)) if payload is not None else None
+    email_markdown = build_completed_email_markdown(
+        period=period,
+        website_markdown=website_markdown,
+        topics=[to_store_mention(mention) for mention in mentions.topics] if mentions else [],
+        companies=[to_store_mention(mention) for mention in mentions.companies] if mentions else [],
+        input_analysis_count=len(input_ids),
+    )
 
     result = save_report_result(
         store=store,
@@ -107,7 +122,7 @@ def generate_scheduled_synthesis_report(
         output_path=output_path,
         status="completed",
         website_markdown=website_markdown,
-        email_markdown=website_markdown,
+        email_markdown=email_markdown,
         email_subject=email_subject,
         input_analysis_ids=input_ids,
         input_analysis_count=len(input_ids),
@@ -115,8 +130,7 @@ def generate_scheduled_synthesis_report(
         model=model,
         cost_metadata=cost_tracker.summary() if cost_tracker else {},
     )
-    if payload is not None:
-        mentions = build_common_mentions(payload, analysis_lookup=analysis_lookup(analyses))
+    if mentions is not None:
         store.save_mentions(
             report_id=result.report_id,
             topics=[to_store_mention(mention) for mention in mentions.topics],
@@ -310,6 +324,113 @@ def build_failed_markdown(period: SynthesisReportPeriod, *, input_count: int, er
         f"- input_analysis_count: {input_count}\n"
         f"- error_summary: {error_summary}"
     )
+
+
+def build_completed_email_markdown(
+    *,
+    period: SynthesisReportPeriod,
+    website_markdown: str,
+    topics: list[MentionRecord],
+    companies: list[MentionRecord],
+    input_analysis_count: int,
+) -> str:
+    lines = [
+        f"# {report_label(period.report_type)} Podcast 綜整摘要",
+        "",
+        f"- 報告期間: {period.period_start.isoformat()} 至 {period.period_end.isoformat()}",
+        f"- 分析筆數: {input_analysis_count}",
+        "",
+        "## 共同題材",
+    ]
+    lines.extend(format_email_mentions(topics, empty_text="- 本期沒有可萃取的共同題材。"))
+    lines.extend(["", "## 共同公司"])
+    lines.extend(format_email_mentions(companies, empty_text="- 本期沒有可萃取的共同公司。"))
+    lines.extend(["", "## 代表來源"])
+    lines.extend(format_representative_sources(topics + companies))
+    lines.extend(["", "## 後續追蹤問題"])
+    lines.extend(extract_follow_up_questions(website_markdown))
+    lines.extend(["", "完整網站報告已保存，可回到本機網站查看完整脈絡。"])
+    return "\n".join(lines).strip()
+
+
+def build_empty_email_markdown(period: SynthesisReportPeriod) -> str:
+    return (
+        f"# {report_label(period.report_type)} Podcast 綜整摘要\n\n"
+        f"排程已於 {period.generated_at.isoformat()} 執行。\n\n"
+        f"報告期間 {period.period_start.isoformat()} 至 {period.period_end.isoformat()} "
+        "沒有可用的逐集分析結果，因此本次沒有產生共同題材或公司綜整。"
+    )
+
+
+def build_failed_email_markdown(period: SynthesisReportPeriod, *, input_count: int, error_summary: str) -> str:
+    return (
+        f"# {report_label(period.report_type)} Podcast 綜整失敗通知\n\n"
+        f"- 報告期間: {period.period_start.isoformat()} 至 {period.period_end.isoformat()}\n"
+        f"- 分析筆數: {input_count}\n"
+        f"- 錯誤摘要: {error_summary}\n\n"
+        "排程已執行，但綜整報告產生失敗。請檢查模型/API 或執行紀錄後再重試。"
+    )
+
+
+def format_email_mentions(mentions: list[MentionRecord], *, empty_text: str) -> list[str]:
+    if not mentions:
+        return [empty_text]
+    lines: list[str] = []
+    for mention in mentions[:5]:
+        lines.append(
+            f"- {mention.display_name}: {mention.summary} "
+            f"(來源 {mention.source_count}、集數 {mention.episode_count})"
+        )
+    return lines
+
+
+def format_representative_sources(mentions: list[MentionRecord]) -> list[str]:
+    seen: set[tuple[str, str]] = set()
+    lines: list[str] = []
+    for mention in mentions:
+        for reference in mention.source_references[:2]:
+            key = (reference.podcast_source, reference.episode_title)
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(
+                f"- {mention.display_name}: {reference.podcast_source} / "
+                f"{reference.episode_title} - {reference.evidence_snippet}"
+            )
+            if len(lines) >= 8:
+                return lines
+    return lines or ["- 本期沒有可列出的代表來源。"]
+
+
+def extract_follow_up_questions(website_markdown: str) -> list[str]:
+    section = extract_markdown_section(website_markdown, "本期可追蹤問題")
+    questions = [
+        line.strip()
+        for line in section.splitlines()
+        if line.strip().startswith(("-", "*"))
+    ]
+    if questions:
+        return questions[:5]
+    fallback = [
+        line.strip()
+        for line in website_markdown.splitlines()
+        if line.strip().startswith(("-", "*")) and ("?" in line or "？" in line)
+    ]
+    return fallback[:5] or ["- 回到完整報告查看可追蹤問題，並在下次綜整比對是否延續。"]
+
+
+def extract_markdown_section(markdown: str, heading: str) -> str:
+    pattern = rf"^##\s+{re.escape(heading)}\s*$"
+    lines = markdown.splitlines()
+    for index, line in enumerate(lines):
+        if re.match(pattern, line.strip()):
+            section: list[str] = []
+            for candidate in lines[index + 1 :]:
+                if candidate.startswith("## "):
+                    break
+                section.append(candidate)
+            return "\n".join(section).strip()
+    return ""
 
 
 def build_email_subject(period: SynthesisReportPeriod) -> str:

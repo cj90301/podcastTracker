@@ -46,7 +46,7 @@ def test_generate_scheduled_synthesis_report_stores_completed_report(tmp_path):
 
     def fake_chat(client, model, messages, temperature=0.2, cost_tracker=None):
         captured["messages"] = messages
-        return "# 週一綜整\n\n## 共同題材\nAI server"
+        return "# Monday Report\n\n## 本期可追蹤問題\n\n- AI server demand next week?"
 
     result = generate_scheduled_synthesis_report(
         client=object(),
@@ -62,6 +62,30 @@ def test_generate_scheduled_synthesis_report_stores_completed_report(tmp_path):
         },
         chat=fake_chat,
         model="gpt-test",
+        mention_payload={
+            "topics": [
+                {
+                    "name": "AI Server",
+                    "importance_rank": 1,
+                    "summary": "AI server supply chain demand.",
+                    "source_references": [
+                        {"episode_analysis_id": 1, "evidence_snippet": "AI server supply chain"},
+                        {"episode_analysis_id": 2, "evidence_snippet": "AI server demand"},
+                    ],
+                }
+            ],
+            "companies": [
+                {
+                    "name": "TSMC",
+                    "importance_rank": 1,
+                    "summary": "Foundry capacity remains a shared focus.",
+                    "source_references": [
+                        {"episode_analysis_id": 1, "evidence_snippet": "AI server supply chain"},
+                        {"episode_analysis_id": 2, "evidence_snippet": "AI server demand"},
+                    ],
+                }
+            ],
+        },
     )
 
     reports = store.list_synthesis_reports()
@@ -70,8 +94,13 @@ def test_generate_scheduled_synthesis_report_stores_completed_report(tmp_path):
     assert result.report_id == reports[0].id
     assert result.output_path.exists()
     assert reports[0].status == "completed"
-    assert reports[0].website_markdown == "# 週一綜整\n\n## 共同題材\nAI server"
-    assert reports[0].email_markdown == reports[0].website_markdown
+    assert reports[0].website_markdown == "# Monday Report\n\n## 本期可追蹤問題\n\n- AI server demand next week?"
+    assert reports[0].email_markdown != reports[0].website_markdown
+    assert "AI Server" in reports[0].email_markdown
+    assert "Foundry capacity remains a shared focus." in reports[0].email_markdown
+    assert "Feed A / Episode A" in reports[0].email_markdown
+    assert "AI server demand next week?" in reports[0].email_markdown
+    assert reports[0].email_delivery_status == "not_sent"
     assert reports[0].email_subject == "週一 Podcast 綜整 2026-06-18 至 2026-06-21"
     assert reports[0].input_analysis_count == 2
     assert reports[0].input_analysis_ids == [1, 2]
@@ -154,6 +183,7 @@ def test_generate_scheduled_synthesis_report_stores_empty_report_without_model_c
     assert reports[0].input_analysis_count == 0
     assert reports[0].model is None
     assert "沒有可綜整的逐集分析" in reports[0].website_markdown
+    assert "沒有可用的逐集分析結果" in reports[0].email_markdown
     assert result.output_path.read_text(encoding="utf-8") == reports[0].website_markdown
 
 
@@ -190,6 +220,8 @@ def test_generate_scheduled_synthesis_report_stores_failed_report_on_model_error
     assert reports[0].error_summary == "model exploded"
     assert "綜整失敗" in reports[0].website_markdown
     assert "input_analysis_count: 2" in reports[0].website_markdown
+    assert "model exploded" in reports[0].email_markdown
+    assert "分析筆數: 2" in reports[0].email_markdown
     assert result.output_path.read_text(encoding="utf-8") == reports[0].website_markdown
     assert store.list_mentions(report_id=result.report_id) == {"topics": [], "companies": []}
 

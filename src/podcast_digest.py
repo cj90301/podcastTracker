@@ -1223,7 +1223,7 @@ def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> Synthe
     return scheduled_synthesis_report_period(generated_at, tz)
 
 
-def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
+def run_synthesis_command(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
     period = synthesis_period_from_args(args, tz)
     store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
     cost_tracker = CostTracker()
@@ -1269,6 +1269,29 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
         f"status={result.status} id={result.report_id} "
         f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
     )
+    if args.send_email:
+        report = store.get_synthesis_report(result.report_id)
+        if report is None:
+            raise RuntimeError(f"Synthesis report {result.report_id} was not found after generation.")
+        try:
+            send_email(config, report.email_subject, report.email_markdown)
+        except Exception as exc:
+            error_summary = str(exc)
+            store.update_synthesis_email_delivery(
+                result.report_id,
+                status="failed",
+                email_error=error_summary,
+            )
+            print(f"Synthesis email failed: {error_summary}", file=sys.stderr)
+            return 1
+        emailed_at = datetime.now(tz)
+        store.update_synthesis_email_delivery(
+            result.report_id,
+            status="delivered",
+            emailed_at=emailed_at,
+            email_error=None,
+        )
+        print(f"Synthesis email sent to {config['email']['recipient']}")
     return 0
 
 
@@ -1506,7 +1529,7 @@ def main() -> int:
         print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
         return 0
     if args.generate_synthesis:
-        return run_synthesis_command(args, tz)
+        return run_synthesis_command(args, config, tz)
     if args.latest_only:
         return process_single_episode_command(args, config, tz)
     return run_daily_digest(args, config, tz)
