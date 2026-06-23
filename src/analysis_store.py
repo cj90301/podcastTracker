@@ -78,6 +78,29 @@ class StoredSynthesisReport:
     output_path: Path | None
 
 
+@dataclass
+class MentionSourceRecord:
+    episode_analysis_id: int
+    podcast_source: str
+    episode_title: str
+    episode_link: str
+    analysis_created_at: str
+    evidence_snippet: str
+
+
+@dataclass
+class MentionRecord:
+    canonical_name: str
+    display_name: str
+    aliases: list[str]
+    source_count: int
+    episode_count: int
+    importance_rank: int
+    summary: str
+    source_references: list[MentionSourceRecord]
+    id: int | None = None
+
+
 class EpisodeAnalysisStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -141,6 +164,53 @@ class EpisodeAnalysisStore:
                     output_path TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS topic_mentions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    report_id INTEGER NOT NULL,
+                    canonical_topic TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    source_count INTEGER NOT NULL,
+                    episode_count INTEGER NOT NULL,
+                    importance_rank INTEGER NOT NULL,
+                    summary TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (report_id) REFERENCES synthesis_reports(id)
+                );
+
+                CREATE TABLE IF NOT EXISTS company_mentions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    report_id INTEGER NOT NULL,
+                    canonical_company TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    aliases_json TEXT NOT NULL,
+                    source_count INTEGER NOT NULL,
+                    episode_count INTEGER NOT NULL,
+                    importance_rank INTEGER NOT NULL,
+                    summary TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (report_id) REFERENCES synthesis_reports(id)
+                );
+
+                CREATE TABLE IF NOT EXISTS source_references (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    report_id INTEGER NOT NULL,
+                    mention_type TEXT NOT NULL,
+                    mention_id INTEGER NOT NULL,
+                    episode_analysis_id INTEGER NOT NULL,
+                    podcast_source TEXT NOT NULL,
+                    episode_title TEXT NOT NULL,
+                    episode_link TEXT NOT NULL,
+                    analysis_created_at TEXT NOT NULL,
+                    evidence_snippet TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (report_id) REFERENCES synthesis_reports(id),
+                    FOREIGN KEY (episode_analysis_id) REFERENCES episode_analyses(id)
                 );
                 """
             )
@@ -342,6 +412,197 @@ class EpisodeAnalysisStore:
             )
             for row in rows
         ]
+
+    def save_mentions(
+        self,
+        *,
+        report_id: int,
+        topics: list[MentionRecord],
+        companies: list[MentionRecord],
+    ) -> None:
+        self.initialize()
+        now = datetime.now().isoformat()
+        with self._connect() as connection:
+            connection.execute("DELETE FROM source_references WHERE report_id = ?", (report_id,))
+            connection.execute("DELETE FROM topic_mentions WHERE report_id = ?", (report_id,))
+            connection.execute("DELETE FROM company_mentions WHERE report_id = ?", (report_id,))
+
+            for topic in topics:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO topic_mentions (
+                        report_id, canonical_topic, display_name, source_count,
+                        episode_count, importance_rank, summary, metadata_json,
+                        created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        report_id,
+                        topic.canonical_name,
+                        topic.display_name,
+                        topic.source_count,
+                        topic.episode_count,
+                        topic.importance_rank,
+                        topic.summary,
+                        "{}",
+                        now,
+                        now,
+                    ),
+                )
+                self._save_source_references(
+                    connection,
+                    report_id=report_id,
+                    mention_type="topic",
+                    mention_id=int(cursor.lastrowid),
+                    references=topic.source_references,
+                    now=now,
+                )
+
+            for company in companies:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO company_mentions (
+                        report_id, canonical_company, display_name, aliases_json,
+                        source_count, episode_count, importance_rank, summary,
+                        metadata_json, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        report_id,
+                        company.canonical_name,
+                        company.display_name,
+                        json.dumps(company.aliases, ensure_ascii=False),
+                        company.source_count,
+                        company.episode_count,
+                        company.importance_rank,
+                        company.summary,
+                        "{}",
+                        now,
+                        now,
+                    ),
+                )
+                self._save_source_references(
+                    connection,
+                    report_id=report_id,
+                    mention_type="company",
+                    mention_id=int(cursor.lastrowid),
+                    references=company.source_references,
+                    now=now,
+                )
+
+    def list_mentions(self, *, report_id: int) -> dict[str, list[MentionRecord]]:
+        self.initialize()
+        with self._connect() as connection:
+            topic_rows = connection.execute(
+                """
+                SELECT id, canonical_topic, display_name, source_count,
+                       episode_count, importance_rank, summary
+                FROM topic_mentions
+                WHERE report_id = ?
+                ORDER BY source_count DESC, episode_count DESC, importance_rank, display_name
+                """,
+                (report_id,),
+            ).fetchall()
+            company_rows = connection.execute(
+                """
+                SELECT id, canonical_company, display_name, aliases_json, source_count,
+                       episode_count, importance_rank, summary
+                FROM company_mentions
+                WHERE report_id = ?
+                ORDER BY source_count DESC, episode_count DESC, importance_rank, display_name
+                """,
+                (report_id,),
+            ).fetchall()
+            source_rows = connection.execute(
+                """
+                SELECT mention_type, mention_id, episode_analysis_id, podcast_source,
+                       episode_title, episode_link, analysis_created_at, evidence_snippet
+                FROM source_references
+                WHERE report_id = ?
+                ORDER BY id
+                """,
+                (report_id,),
+            ).fetchall()
+
+        refs_by_key: dict[tuple[str, int], list[MentionSourceRecord]] = {}
+        for row in source_rows:
+            refs_by_key.setdefault((row[0], row[1]), []).append(
+                MentionSourceRecord(
+                    episode_analysis_id=row[2],
+                    podcast_source=row[3],
+                    episode_title=row[4],
+                    episode_link=row[5],
+                    analysis_created_at=row[6],
+                    evidence_snippet=row[7],
+                )
+            )
+
+        return {
+            "topics": [
+                MentionRecord(
+                    id=row[0],
+                    canonical_name=row[1],
+                    display_name=row[2],
+                    aliases=[],
+                    source_count=row[3],
+                    episode_count=row[4],
+                    importance_rank=row[5],
+                    summary=row[6],
+                    source_references=refs_by_key.get(("topic", row[0]), []),
+                )
+                for row in topic_rows
+            ],
+            "companies": [
+                MentionRecord(
+                    id=row[0],
+                    canonical_name=row[1],
+                    display_name=row[2],
+                    aliases=json.loads(row[3] or "[]"),
+                    source_count=row[4],
+                    episode_count=row[5],
+                    importance_rank=row[6],
+                    summary=row[7],
+                    source_references=refs_by_key.get(("company", row[0]), []),
+                )
+                for row in company_rows
+            ],
+        }
+
+    def _save_source_references(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        report_id: int,
+        mention_type: str,
+        mention_id: int,
+        references: list[MentionSourceRecord],
+        now: str,
+    ) -> None:
+        for reference in references:
+            connection.execute(
+                """
+                INSERT INTO source_references (
+                    report_id, mention_type, mention_id, episode_analysis_id,
+                    podcast_source, episode_title, episode_link,
+                    analysis_created_at, evidence_snippet, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report_id,
+                    mention_type,
+                    mention_id,
+                    reference.episode_analysis_id,
+                    reference.podcast_source,
+                    reference.episode_title,
+                    reference.episode_link,
+                    reference.analysis_created_at,
+                    reference.evidence_snippet,
+                    now,
+                ),
+            )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)

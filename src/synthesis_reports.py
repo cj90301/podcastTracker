@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from analysis_store import EpisodeAnalysisStore, StoredEpisodeAnalysis, SynthesisReportRecord
+from analysis_store import (
+    EpisodeAnalysisStore,
+    MentionRecord,
+    MentionSourceRecord,
+    StoredEpisodeAnalysis,
+    SynthesisReportRecord,
+)
+from mention_extraction import CommonMention, build_common_mentions
 from synthesis_periods import SynthesisReportPeriod
 
 
@@ -25,6 +33,8 @@ def generate_scheduled_synthesis_report(
     chat,
     model: str,
     cost_tracker=None,
+    mention_payload: dict | None = None,
+    mention_extractor=None,
 ) -> SynthesisGenerationResult:
     analyses = store.list_episode_analyses(
         period_start=period.period_start,
@@ -87,7 +97,11 @@ def generate_scheduled_synthesis_report(
             cost_metadata=cost_tracker.summary() if cost_tracker else {},
             error_summary=error_summary,
         )
-    return save_report_result(
+    payload = mention_payload
+    if payload is None and mention_extractor is not None:
+        payload = mention_extractor(analyses=analyses, website_markdown=website_markdown)
+
+    result = save_report_result(
         store=store,
         period=period,
         output_path=output_path,
@@ -100,6 +114,107 @@ def generate_scheduled_synthesis_report(
         prompt_version="scheduled_synthesis_report_prompt",
         model=model,
         cost_metadata=cost_tracker.summary() if cost_tracker else {},
+    )
+    if payload is not None:
+        mentions = build_common_mentions(payload, analysis_lookup=analysis_lookup(analyses))
+        store.save_mentions(
+            report_id=result.report_id,
+            topics=[to_store_mention(mention) for mention in mentions.topics],
+            companies=[to_store_mention(mention) for mention in mentions.companies],
+        )
+    return result
+
+
+def extract_mentions_with_model(
+    *,
+    client,
+    chat,
+    model: str,
+    analyses: list[StoredEpisodeAnalysis],
+    website_markdown: str,
+    cost_tracker=None,
+) -> dict:
+    prompt = (
+        "請從以下 Synthesis Report 與 Episode Analyses 抽出結構化共同題材與共同公司。\n"
+        "只輸出 JSON，不要 Markdown，不要解釋。\n\n"
+        "JSON schema:\n"
+        "{\n"
+        '  "topics": [\n'
+        '    {"name": "...", "importance_rank": 1, "summary": "...", '
+        '"source_references": [{"episode_analysis_id": 1, "evidence_snippet": "..."}]}\n'
+        "  ],\n"
+        '  "companies": [\n'
+        '    {"name": "...", "importance_rank": 1, "summary": "...", '
+        '"source_references": [{"episode_analysis_id": 1, "evidence_snippet": "..."}]}\n'
+        "  ]\n"
+        "}\n\n"
+        "規則：\n"
+        "- source_references 必須使用輸入中存在的 Analysis ID。\n"
+        "- evidence_snippet 必須來自輸入文字，不得捏造。\n"
+        "- 公司可使用 alias，例如 台積電、TSMC、2330，系統會再做 canonical grouping。\n\n"
+        f"Synthesis Report:\n{website_markdown}\n\n"
+        f"Episode Analyses:\n{format_episode_analyses(analyses)}"
+    )
+    raw = chat(
+        client,
+        model,
+        [
+            {"role": "system", "content": "你是只輸出 JSON 的財經 podcast mentions extraction assistant。"},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.0,
+        cost_tracker=cost_tracker,
+    )
+    return parse_mentions_json(raw)
+
+
+def parse_mentions_json(raw: str) -> dict:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    payload = json.loads(text)
+    if not isinstance(payload, dict):
+        raise RuntimeError("Mention extraction output must be a JSON object.")
+    return payload
+
+
+def analysis_lookup(analyses: list[StoredEpisodeAnalysis]) -> dict[int, dict]:
+    return {
+        analysis.id: {
+            "podcast_source": analysis.podcast_source,
+            "episode_title": analysis.episode_title,
+            "episode_link": analysis.episode_link,
+            "analysis_created_at": analysis.analysis_created_at.isoformat(),
+        }
+        for analysis in analyses
+    }
+
+
+def to_store_mention(mention: CommonMention) -> MentionRecord:
+    return MentionRecord(
+        canonical_name=mention.canonical_name,
+        display_name=mention.display_name,
+        aliases=mention.aliases,
+        source_count=mention.source_count,
+        episode_count=mention.episode_count,
+        importance_rank=mention.importance_rank,
+        summary=mention.summary,
+        source_references=[
+            MentionSourceRecord(
+                episode_analysis_id=reference.episode_analysis_id,
+                podcast_source=reference.podcast_source,
+                episode_title=reference.episode_title,
+                episode_link=reference.episode_link,
+                analysis_created_at=reference.analysis_created_at,
+                evidence_snippet=reference.evidence_snippet,
+            )
+            for reference in mention.source_references
+        ],
     )
 
 

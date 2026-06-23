@@ -26,7 +26,7 @@ from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
 from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_period
-from synthesis_reports import generate_scheduled_synthesis_report
+from synthesis_reports import extract_mentions_with_model, generate_scheduled_synthesis_report
 from text_utils import normalize_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1243,6 +1243,16 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
             cost_tracker=cost_tracker,
         )
 
+    def mention_extractor(*, analyses, website_markdown):
+        return extract_mentions_with_model(
+            client=None,
+            chat=synthesis_chat,
+            model=model,
+            analyses=analyses,
+            website_markdown=website_markdown,
+            cost_tracker=cost_tracker,
+        )
+
     result = generate_scheduled_synthesis_report(
         client=None,
         store=store,
@@ -1252,6 +1262,7 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
         chat=synthesis_chat,
         model=model,
         cost_tracker=cost_tracker,
+        mention_extractor=mention_extractor,
     )
     print(
         "Synthesis report written: "

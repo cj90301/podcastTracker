@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
 from podcast_models import Episode
 from synthesis_periods import scheduled_synthesis_report_period
-from synthesis_reports import generate_scheduled_synthesis_report
+from synthesis_reports import generate_scheduled_synthesis_report, parse_mentions_json
 
 
 def sample_episode(source: str, title: str, guid: str) -> Episode:
@@ -81,6 +81,50 @@ def test_generate_scheduled_synthesis_report_stores_completed_report(tmp_path):
     assert "AI server supply chain" in captured["messages"][1]["content"]
 
 
+def test_generate_completed_synthesis_report_persists_mentions(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    seed_analysis(store, "Feed A", "Episode A", "guid-a", "TSMC AI server")
+    seed_analysis(store, "Feed B", "Episode B", "guid-b", "2330 CoWoS")
+    period = scheduled_synthesis_report_period(datetime.fromisoformat("2026-06-22T08:00:00+08:00"), ZoneInfo("Asia/Taipei"))
+
+    result = generate_scheduled_synthesis_report(
+        client=object(),
+        store=store,
+        period=period,
+        output_dir=tmp_path / "synthesis_reports",
+        prompts={
+            "scheduled_synthesis_system_prompt": "system prompt",
+            "scheduled_synthesis_report_prompt": "{episode_analyses}",
+        },
+        chat=lambda *args, **kwargs: "# report",
+        model="gpt-test",
+        mention_payload={
+            "companies": [
+                {
+                    "name": "TSMC",
+                    "importance_rank": 2,
+                    "summary": "AI demand",
+                    "source_references": [{"episode_analysis_id": 1, "evidence_snippet": "TSMC AI server"}],
+                },
+                {
+                    "name": "2330",
+                    "importance_rank": 1,
+                    "summary": "CoWoS demand",
+                    "source_references": [{"episode_analysis_id": 2, "evidence_snippet": "2330 CoWoS"}],
+                },
+            ]
+        },
+    )
+
+    mentions = store.list_mentions(report_id=result.report_id)
+
+    assert mentions["topics"] == []
+    assert len(mentions["companies"]) == 1
+    assert mentions["companies"][0].canonical_name == "台積電"
+    assert mentions["companies"][0].source_count == 2
+    assert [ref.episode_title for ref in mentions["companies"][0].source_references] == ["Episode A", "Episode B"]
+
+
 def test_generate_scheduled_synthesis_report_stores_empty_report_without_model_call(tmp_path):
     store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
     period = scheduled_synthesis_report_period(datetime.fromisoformat("2026-06-22T08:00:00+08:00"), ZoneInfo("Asia/Taipei"))
@@ -147,3 +191,14 @@ def test_generate_scheduled_synthesis_report_stores_failed_report_on_model_error
     assert "綜整失敗" in reports[0].website_markdown
     assert "input_analysis_count: 2" in reports[0].website_markdown
     assert result.output_path.read_text(encoding="utf-8") == reports[0].website_markdown
+    assert store.list_mentions(report_id=result.report_id) == {"topics": [], "companies": []}
+
+
+def test_parse_mentions_json_accepts_fenced_json():
+    payload = parse_mentions_json(
+        """```json
+{"topics": [], "companies": [{"name": "TSMC", "source_references": []}]}
+```"""
+    )
+
+    assert payload["companies"][0]["name"] == "TSMC"
