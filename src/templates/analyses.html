@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}歷史分析結果{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>歷史分析結果</h1>
+  <p class="muted">每個節目產生過的逐集分析記錄，依分析產生時間排序。</p>
+</section>
+
+<ul class="report-list">
+{% for analysis in analyses %}
+  <li>
+    <a href="/episodes/{{ analysis.id }}">{{ analysis.episode_title }}</a>
+    <span>{{ analysis.podcast_source }}</span>
+    <span>Analysis Created At: {{ analysis.analysis_created_at }}</span>
+    <span>Summary Source: {{ analysis.summary_source }} · Model: {{ analysis.model or "未記錄" }}</span>
+  </li>
+{% else %}
+  <li class="muted">尚無分析結果</li>
+{% endfor %}
+</ul>
+{% endblock %}

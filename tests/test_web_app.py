@@ -134,10 +134,13 @@ def seed_report(db_path: Path, status: str, markdown: str, error_summary: str | 
 
 def test_home_page_handles_empty_database(tmp_path):
     response = client_for(tmp_path / "podcast_tracker.db").get("/")
+    analyses = client_for(tmp_path / "podcast_tracker.db").get("/analyses")
 
     assert response.status_code == 200
     assert "尚無綜整報告" in response.text
     assert "歷史報告" in response.text
+    assert "歷史分析結果" in response.text
+    assert "尚無分析結果" in analyses.text
 
 
 def test_seeded_report_episode_company_and_topic_pages(tmp_path):
@@ -146,12 +149,16 @@ def test_seeded_report_episode_company_and_topic_pages(tmp_path):
     client = client_for(db_path)
 
     home = client.get("/")
+    analyses = client.get("/analyses")
     report = client.get(f"/reports/{report_id}")
     episode = client.get("/episodes/1")
     company = client.get("/companies/%E5%8F%B0%E7%A9%8D%E9%9B%BB")
     topic = client.get("/topics/AI%20Server")
 
     assert "週一 Podcast 綜整" in home.text
+    assert "Episode A" in analyses.text
+    assert "/episodes/1" in analyses.text
+    assert "Feed A" in analyses.text
     assert "completed" in report.text
     assert "gpt-synthesis" in report.text
     assert "台積電" in report.text

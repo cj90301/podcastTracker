@@ -63,6 +63,10 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
         mentions = web_queries.report_mentions(db_path, report_id)
         return render(request, "report_detail.html", {"report": report, "mentions": mentions})
 
+    @app.get("/analyses", response_class=HTMLResponse)
+    def analyses(request: Request):
+        return render(request, "analyses.html", {"analyses": web_queries.list_episode_analyses(db_path)})
+
     @app.get("/episodes/{analysis_id}", response_class=HTMLResponse)
     def episode_detail(request: Request, analysis_id: int):
         analysis = web_queries.get_episode_analysis(db_path, analysis_id)

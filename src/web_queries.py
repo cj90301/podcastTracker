@@ -79,6 +79,22 @@ def get_episode_analysis(db_path: Path, analysis_id: int) -> dict | None:
     return row_to_dict(row)
 
 
+def list_episode_analyses(db_path: Path) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT ea.id, e.podcast_source, e.title AS episode_title,
+                   e.link AS episode_link, ea.analysis_created_at,
+                   ea.summary_source, ea.digest_date, ea.prompt_version,
+                   ea.model, ea.cost_path
+            FROM episode_analyses ea
+            JOIN episodes e ON e.episode_key = ea.episode_key
+            ORDER BY ea.analysis_created_at DESC, ea.id DESC
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def mention_rows(db_path: Path, report_id: int | None = None, mention_type: str | None = None) -> list[dict]:
     clauses = []
     params: list[object] = []
