@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ topic.display_name }}{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>{{ topic.display_name }}</h1>
+</section>
+{% set company = topic %}
+{% include "_source_references.html" with context %}
+{% endblock %}

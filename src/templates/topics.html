@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}題材{% endblock %}
+{% block content %}
+<section class="page-header"><h1>題材</h1></section>
+<ul class="item-list">
+{% for topic in topics %}
+  <li>
+    <a href="/topics/{{ topic.name }}">{{ topic.display_name }}</a>
+    <span>{{ topic.source_count }} sources / {{ topic.episode_count }} episodes</span>
+  </li>
+{% else %}
+  <li class="muted">尚無題材資料</li>
+{% endfor %}
+</ul>
+{% endblock %}

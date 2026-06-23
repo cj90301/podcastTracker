@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}最新綜整報告{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>最新綜整報告</h1>
+  <p class="muted">讀取資料庫：{{ db_path }}</p>
+</section>
+
+{% if not latest %}
+  <section class="empty">
+    <h2>尚無綜整報告</h2>
+    <p>產生週一或週四綜整報告後，這裡會顯示最新結果。</p>
+  </section>
+{% else %}
+  <section class="summary">
+    <h2><a href="/reports/{{ latest.id }}">{{ latest.email_subject }}</a></h2>
+    <dl class="meta-grid">
+      <div><dt>狀態</dt><dd><span class="status status-{{ latest.status }}">{{ latest.status }}</span></dd></div>
+      <div><dt>期間</dt><dd>{{ latest.period_start }} 至 {{ latest.period_end }}</dd></div>
+      <div><dt>產生時間</dt><dd>{{ latest.generated_at }}</dd></div>
+      <div><dt>輸入分析數</dt><dd>{{ latest.input_analysis_count }}</dd></div>
+    </dl>
+  </section>
+
+  <section class="columns">
+    <div>
+      <h2>共同公司</h2>
+      {% include "_mention_list.html" with context %}
+    </div>
+    <div>
+      <h2>共同題材</h2>
+      <ul class="item-list">
+      {% for item in topics %}
+        <li><a href="/topics/{{ item.canonical_name }}">{{ item.display_name }}</a><span>{{ item.source_count }} sources / {{ item.episode_count }} episodes</span></li>
+      {% else %}
+        <li class="muted">尚無共同題材</li>
+      {% endfor %}
+      </ul>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}
