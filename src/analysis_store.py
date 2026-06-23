@@ -39,6 +39,45 @@ class StoredEpisodeAnalysis:
     metadata: dict
 
 
+@dataclass
+class SynthesisReportRecord:
+    report_type: str
+    status: str
+    period_start: datetime
+    period_end: datetime
+    generated_at: datetime
+    website_markdown: str
+    email_markdown: str
+    email_subject: str
+    input_analysis_ids: list[int]
+    input_analysis_count: int
+    prompt_version: str | None = None
+    model: str | None = None
+    cost_metadata: dict | None = None
+    error_summary: str | None = None
+    output_path: Path | None = None
+
+
+@dataclass
+class StoredSynthesisReport:
+    id: int
+    report_type: str
+    status: str
+    period_start: datetime
+    period_end: datetime
+    generated_at: datetime
+    website_markdown: str
+    email_markdown: str
+    email_subject: str
+    input_analysis_ids: list[int]
+    input_analysis_count: int
+    prompt_version: str | None
+    model: str | None
+    cost_metadata: dict
+    error_summary: str | None
+    output_path: Path | None
+
+
 class EpisodeAnalysisStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -81,6 +120,27 @@ class EpisodeAnalysisStore:
                     updated_at TEXT NOT NULL,
                     UNIQUE(episode_key, analysis_created_at),
                     FOREIGN KEY (episode_key) REFERENCES episodes(episode_key)
+                );
+
+                CREATE TABLE IF NOT EXISTS synthesis_reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    report_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    period_start TEXT NOT NULL,
+                    period_end TEXT NOT NULL,
+                    generated_at TEXT NOT NULL,
+                    website_markdown TEXT NOT NULL,
+                    email_markdown TEXT NOT NULL,
+                    email_subject TEXT NOT NULL,
+                    input_analysis_ids_json TEXT NOT NULL,
+                    input_analysis_count INTEGER NOT NULL,
+                    prompt_version TEXT,
+                    model TEXT,
+                    cost_metadata_json TEXT NOT NULL DEFAULT '{}',
+                    error_summary TEXT,
+                    output_path TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -205,6 +265,80 @@ class EpisodeAnalysisStore:
                 summary_source=row[7],
                 digest_date=row[8],
                 metadata=json.loads(row[9] or "{}"),
+            )
+            for row in rows
+        ]
+
+    def save_synthesis_report(self, record: SynthesisReportRecord) -> int:
+        self.initialize()
+        now = datetime.now(record.generated_at.tzinfo).isoformat()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO synthesis_reports (
+                    report_type, status, period_start, period_end, generated_at,
+                    website_markdown, email_markdown, email_subject,
+                    input_analysis_ids_json, input_analysis_count, prompt_version,
+                    model, cost_metadata_json, error_summary, output_path,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.report_type,
+                    record.status,
+                    record.period_start.isoformat(),
+                    record.period_end.isoformat(),
+                    record.generated_at.isoformat(),
+                    record.website_markdown,
+                    record.email_markdown,
+                    record.email_subject,
+                    json.dumps(record.input_analysis_ids, ensure_ascii=False),
+                    record.input_analysis_count,
+                    record.prompt_version,
+                    record.model,
+                    json.dumps(record.cost_metadata or {}, ensure_ascii=False),
+                    record.error_summary,
+                    str(record.output_path) if record.output_path else None,
+                    now,
+                    now,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def list_synthesis_reports(self) -> list[StoredSynthesisReport]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    id, report_type, status, period_start, period_end, generated_at,
+                    website_markdown, email_markdown, email_subject,
+                    input_analysis_ids_json, input_analysis_count, prompt_version,
+                    model, cost_metadata_json, error_summary, output_path
+                FROM synthesis_reports
+                ORDER BY generated_at, id
+                """
+            ).fetchall()
+
+        return [
+            StoredSynthesisReport(
+                id=row[0],
+                report_type=row[1],
+                status=row[2],
+                period_start=datetime.fromisoformat(row[3]),
+                period_end=datetime.fromisoformat(row[4]),
+                generated_at=datetime.fromisoformat(row[5]),
+                website_markdown=row[6],
+                email_markdown=row[7],
+                email_subject=row[8],
+                input_analysis_ids=json.loads(row[9] or "[]"),
+                input_analysis_count=row[10],
+                prompt_version=row[11],
+                model=row[12],
+                cost_metadata=json.loads(row[13] or "{}"),
+                error_summary=row[14],
+                output_path=Path(row[15]) if row[15] else None,
             )
             for row in rows
         ]

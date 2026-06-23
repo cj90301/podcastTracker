@@ -63,6 +63,7 @@ def isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", tmp_path / "data" / "podcast_tracker.db")
     monkeypatch.setattr(pd, "STATE_PATH", tmp_path / "data" / "state.json")
     monkeypatch.setattr(pd, "OUTPUT_DIR", tmp_path / "data" / "digests")
+    monkeypatch.setattr(pd, "SYNTHESIS_OUTPUT_DIR", tmp_path / "data" / "synthesis_reports")
     monkeypatch.setattr(pd, "AUDIO_DIR", tmp_path / "data" / "audio")
     monkeypatch.setattr(pd, "COMPRESSED_AUDIO_DIR", tmp_path / "data" / "audio_compressed")
     monkeypatch.setattr(pd, "TRANSCRIPT_DIR", tmp_path / "data" / "transcripts")
@@ -459,6 +460,64 @@ def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch,
     with sqlite3.connect(data_dir / "podcast_tracker.db") as connection:
         count = connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0]
     assert count == 1
+
+
+def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "sources.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "timezone": "Asia/Taipei",
+                "email": {"recipient": "reader@example.test"},
+                "sources": [{"name": "Good Feed", "type": "podcast_rss", "url": "https://example.test/rss.xml"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data"
+    monkeypatch.setattr(pd, "DATA_DIR", data_dir)
+    monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
+    monkeypatch.setattr(pd, "SYNTHESIS_OUTPUT_DIR", data_dir / "synthesis_reports")
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "podcast_digest.py",
+            "--config",
+            str(config_path),
+            "--generate-synthesis",
+            "scheduled",
+            "--synthesis-generated-at",
+            "2026-06-22T08:00:00+08:00",
+        ],
+    )
+
+    result = pd.main()
+
+    assert result == 0
+    assert "Synthesis report written: status=empty" in capsys.readouterr().out
+    reports = pd.EpisodeAnalysisStore(data_dir / "podcast_tracker.db").list_synthesis_reports()
+    assert reports[0].status == "empty"
+    assert reports[0].input_analysis_count == 0
+    assert reports[0].output_path.exists()
+
+
+def test_synthesis_period_from_args_accepts_explicit_period():
+    args = argparse.Namespace(
+        synthesis_generated_at="2026-06-22T08:00:00+08:00",
+        synthesis_period_start="2026-06-10T00:00:00+08:00",
+        synthesis_period_end="2026-06-12T23:59:59+08:00",
+        synthesis_report_type="ad-hoc",
+    )
+
+    period = pd.synthesis_period_from_args(args, ZoneInfo("Asia/Taipei"))
+
+    assert period.report_type == "ad-hoc"
+    assert period.period_start.isoformat() == "2026-06-10T00:00:00+08:00"
+    assert period.period_end.isoformat() == "2026-06-12T23:59:59+08:00"
+    assert period.generated_at.isoformat() == "2026-06-22T08:00:00+08:00"
 
 
 def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fake_openai, monkeypatch):

@@ -25,6 +25,8 @@ from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
+from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_period
+from synthesis_reports import generate_scheduled_synthesis_report
 from text_utils import normalize_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +39,7 @@ DATA_DIR = ROOT / "data"
 ANALYSIS_DB_PATH = DATA_DIR / "podcast_tracker.db"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
+SYNTHESIS_OUTPUT_DIR = DATA_DIR / "synthesis_reports"
 AUDIO_DIR = DATA_DIR / "audio"
 COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
@@ -1182,10 +1185,80 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--send-telegram-file", type=Path, help="Send a single local file as a Telegram attachment.")
     parser.add_argument("--telegram-caption", default="", help="Caption used with --send-telegram-file.")
     parser.add_argument("--backfill-analyses", action="store_true", help="Import existing analysis artifacts into SQLite.")
+    parser.add_argument(
+        "--generate-synthesis",
+        choices=["scheduled"],
+        help="Generate a synthesis report from stored episode analyses.",
+    )
+    parser.add_argument("--synthesis-generated-at", help="Synthesis generated_at timestamp, ISO format.")
+    parser.add_argument("--synthesis-period-start", help="Explicit synthesis period start timestamp, ISO format.")
+    parser.add_argument("--synthesis-period-end", help="Explicit synthesis period end timestamp, ISO format.")
+    parser.add_argument("--synthesis-report-type", help="Report type used with an explicit synthesis period.")
     parser.add_argument("--audio-title", default="", help="Title used with --analyze-audio.")
     parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
     parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
     return parser.parse_args()
+
+
+def parse_local_datetime(value: str, tz: ZoneInfo) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(tz) if parsed.tzinfo else parsed.replace(tzinfo=tz)
+
+
+def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> SynthesisReportPeriod:
+    generated_at = (
+        parse_local_datetime(args.synthesis_generated_at, tz)
+        if args.synthesis_generated_at
+        else datetime.now(tz)
+    )
+    if args.synthesis_period_start or args.synthesis_period_end:
+        if not args.synthesis_period_start or not args.synthesis_period_end:
+            raise RuntimeError("--synthesis-period-start and --synthesis-period-end must be provided together.")
+        return SynthesisReportPeriod(
+            report_type=args.synthesis_report_type or "scheduled",
+            period_start=parse_local_datetime(args.synthesis_period_start, tz),
+            period_end=parse_local_datetime(args.synthesis_period_end, tz),
+            generated_at=generated_at,
+        )
+    return scheduled_synthesis_report_period(generated_at, tz)
+
+
+def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
+    period = synthesis_period_from_args(args, tz)
+    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    cost_tracker = CostTracker()
+    prompts = load_prompt_templates()
+    model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+
+    def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
+        try:
+            from openai import OpenAI
+        except ModuleNotFoundError as exc:
+            raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+        return call_openai_chat(
+            OpenAI(),
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            cost_tracker=cost_tracker,
+        )
+
+    result = generate_scheduled_synthesis_report(
+        client=None,
+        store=store,
+        period=period,
+        output_dir=SYNTHESIS_OUTPUT_DIR,
+        prompts=prompts,
+        chat=synthesis_chat,
+        model=model,
+        cost_tracker=cost_tracker,
+    )
+    print(
+        "Synthesis report written: "
+        f"status={result.status} id={result.report_id} "
+        f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
+    )
+    return 0
 
 
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
@@ -1421,6 +1494,8 @@ def main() -> int:
         result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
         print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
         return 0
+    if args.generate_synthesis:
+        return run_synthesis_command(args, tz)
     if args.latest_only:
         return process_single_episode_command(args, config, tz)
     return run_daily_digest(args, config, tz)
