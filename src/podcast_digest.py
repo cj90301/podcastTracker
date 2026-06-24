@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from analysis_backfill import backfill_episode_analyses
 from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
+from episode_signals import build_episode_radar_metadata
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
@@ -163,6 +164,7 @@ class PendingEpisodeAnalysis:
     summary_source: str
     digest_date: str
     transcription_error: str | None = None
+    metadata: dict | None = None
 
 
 class RunLogger:
@@ -1375,6 +1377,9 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                             summary_source=result.summary_source,
                             digest_date=target.isoformat(),
                             transcription_error=result.transcription_error,
+                            metadata={
+                                "kol_radar_signals": build_episode_radar_metadata(result.summary),
+                            },
                         )
                     )
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
@@ -1440,6 +1445,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                         digest_path=output_path,
                         cost_path=cost_path,
                         transcription_error=record.transcription_error,
+                        metadata=record.metadata,
                     )
                 )
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))

@@ -25,7 +25,13 @@ def test_backfill_imports_existing_daily_digest_artifact(tmp_path):
         "### Good Feed - Episode 1\n\n"
         "發布：2026-06-17 08:00\n"
         "原始連結：https://example.test/ep\n\n"
-        "episode analysis body\n\n"
+        "* **【AI 伺服器】**\n"
+        "  * **語氣：** 偏多\n"
+        "  * **產業：** 半導體\n"
+        "  * **宏觀：** 降息\n"
+        "  * **邏輯 / 現況：** AI server demand\n"
+        "  * **涉及標的：**\n"
+        "    * [台積電]：CoWoS demand\n\n"
         "## 原始集數連結\n"
         "- Good Feed - Episode 1: https://example.test/ep\n",
         encoding="utf-8",
@@ -59,9 +65,12 @@ def test_backfill_imports_existing_daily_digest_artifact(tmp_path):
     assert result.imported == 1
     assert result.skipped == 0
     assert result_again.imported == 1
-    assert rows[0][0] == "發布：2026-06-17 08:00\n原始連結：https://example.test/ep\n\nepisode analysis body"
+    assert "AI server demand" in rows[0][0]
     assert rows[0][1] == "2026-06-17T09:00:00+08:00"
-    assert json.loads(rows[0][2])["metadata_quality"] == "artifact"
+    metadata = json.loads(rows[0][2])
+    assert metadata["metadata_quality"] == "artifact"
+    assert metadata["kol_radar_signals"]["topics"][0]["stance"] == "bullish"
+    assert metadata["kol_radar_signals"]["companies"][0]["name"] == "台積電"
     assert len(rows) == 1
 
 

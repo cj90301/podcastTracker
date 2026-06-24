@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import datetime
 
@@ -99,6 +100,41 @@ def test_episode_analysis_store_lists_period_records_with_generation_cutoff(tmp_
     )
 
     assert [row.analysis_text for row in rows] == ["included"]
+
+
+def test_episode_analysis_store_round_trips_kol_radar_metadata(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    metadata = {
+        "kol_radar_signals": {
+            "schema_version": 1,
+            "topics": [{"name": "AI 伺服器", "stance": "bullish", "stance_label": "偏多"}],
+            "companies": [{"name": "台積電", "topic": "AI 伺服器", "context": "CoWoS demand"}],
+            "industries": ["半導體"],
+            "macro_keywords": ["降息"],
+        }
+    }
+
+    store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=sample_episode(),
+            analysis_text="AI server analysis",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T07:50:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-18",
+            metadata=metadata,
+        )
+    )
+
+    rows = store.list_episode_analyses(
+        period_start=datetime.fromisoformat("2026-06-18T00:00:00+08:00"),
+        period_end=datetime.fromisoformat("2026-06-21T23:59:59+08:00"),
+        generated_at=datetime.fromisoformat("2026-06-22T08:00:00+08:00"),
+    )
+
+    assert rows[0].metadata["kol_radar_signals"]["topics"][0]["stance"] == "bullish"
+    with sqlite3.connect(tmp_path / "podcast_tracker.db") as connection:
+        metadata_json = connection.execute("SELECT metadata_json FROM episode_analyses").fetchone()[0]
+    assert json.loads(metadata_json)["kol_radar_signals"]["companies"][0]["name"] == "台積電"
 
 
 def test_episode_analysis_store_persists_mentions_with_source_references(tmp_path):

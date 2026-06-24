@@ -256,7 +256,19 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
 
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
-    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "episode analysis")
+    monkeypatch.setattr(
+        pd,
+        "summarize_episode",
+        lambda client, ep, transcript, cost_tracker=None: (
+            "* **【AI 伺服器】**\n"
+            "  * **語氣：** 偏多\n"
+            "  * **產業：** 半導體\n"
+            "  * **宏觀：** 降息\n"
+            "  * **邏輯 / 現況：** AI server demand\n"
+            "  * **涉及標的：**\n"
+            "    * [台積電]：CoWoS demand\n"
+        ),
+    )
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
 
     result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
@@ -268,15 +280,23 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
         ).fetchone()
         analysis_row = connection.execute(
             """
-            SELECT episode_key, analysis_text, summary_source, digest_date, digest_path, cost_path
+            SELECT episode_key, analysis_text, summary_source, digest_date, digest_path, cost_path, metadata_json
             FROM episode_analyses
             """
         ).fetchone()
 
     assert episode_row == ("Good Feed:guid-1", "Good Feed", "Episode 1")
-    assert analysis_row[0:4] == ("Good Feed:guid-1", "episode analysis", "transcript", "2026-06-17")
+    assert analysis_row[0] == "Good Feed:guid-1"
+    assert "AI server demand" in analysis_row[1]
+    assert analysis_row[2:4] == ("transcript", "2026-06-17")
     assert analysis_row[4].endswith("2026-06-17.txt")
     assert analysis_row[5].endswith("2026-06-17.json")
+    signals = json.loads(analysis_row[6])["kol_radar_signals"]
+    assert signals["topics"][0]["name"] == "AI 伺服器"
+    assert signals["topics"][0]["stance"] == "bullish"
+    assert signals["companies"][0]["name"] == "台積電"
+    assert signals["industries"] == ["半導體"]
+    assert "降息" in signals["macro_keywords"]
 
 
 def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai, monkeypatch):
