@@ -1,5 +1,6 @@
 import argparse
 import json
+import sqlite3
 import sys
 import types
 from datetime import datetime
@@ -15,7 +16,8 @@ import podcast_digest as pd
 
 @pytest.fixture(autouse=True)
 def use_committed_prompt_example(monkeypatch):
-    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+    monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
 
 
 def sample_episode(source: str, title: str, guid: str, day: str, link: str = "https://example.test/ep"):
@@ -58,8 +60,10 @@ def sample_config():
 @pytest.fixture
 def isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(pd, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", tmp_path / "data" / "podcast_tracker.db")
     monkeypatch.setattr(pd, "STATE_PATH", tmp_path / "data" / "state.json")
     monkeypatch.setattr(pd, "OUTPUT_DIR", tmp_path / "data" / "digests")
+    monkeypatch.setattr(pd, "SYNTHESIS_OUTPUT_DIR", tmp_path / "data" / "synthesis_reports")
     monkeypatch.setattr(pd, "AUDIO_DIR", tmp_path / "data" / "audio")
     monkeypatch.setattr(pd, "COMPRESSED_AUDIO_DIR", tmp_path / "data" / "audio_compressed")
     monkeypatch.setattr(pd, "TRANSCRIPT_DIR", tmp_path / "data" / "transcripts")
@@ -76,7 +80,8 @@ def fake_openai(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def use_example_prompts(monkeypatch):
-    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+    monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
 
 
 def fake_transcription_client():
@@ -101,6 +106,29 @@ def test_validate_config_rejects_actionable_source_errors():
     assert "Invalid config" in message
     assert "sources[1].name" in message
     assert "sources[1].url must start with http:// or https://" in message
+
+
+def test_load_prompt_templates_reads_yaml_example(monkeypatch):
+    monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
+
+    prompts = pd.load_prompt_templates()
+
+    assert "episode_analysis_prompt" in prompts
+    assert "scheduled_synthesis_system_prompt" in prompts
+    assert "scheduled_synthesis_report_prompt" in prompts
+    assert "\\n" not in prompts["scheduled_synthesis_report_prompt"]
+    assert "Episode Analyses" in prompts["scheduled_synthesis_report_prompt"]
+
+
+def test_load_prompt_templates_keeps_legacy_properties_override(monkeypatch):
+    monkeypatch.delenv("ANALYSIS_PROMPTS_YAML", raising=False)
+    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+
+    prompts = pd.load_prompt_templates()
+
+    assert "episode_analysis_prompt" in prompts
+    assert "Podcast" in prompts["episode_analysis_prompt"]
 
 
 def test_build_daily_digest_always_appends_episode_links(monkeypatch):
@@ -212,12 +240,43 @@ def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_o
 
     assert result == 0
     assert not pd.STATE_PATH.exists()
+    assert not pd.ANALYSIS_DB_PATH.exists()
     assert (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8").count("https://example.test/ep") == 1
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_found"] == 2
     assert cost["episodes_pending"] == 2
     assert cost["episodes_summarized"] == 2
     assert Path(cost["log_path"]).exists()
+
+
+def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "episode analysis")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        episode_row = connection.execute(
+            "SELECT episode_key, podcast_source, title FROM episodes"
+        ).fetchone()
+        analysis_row = connection.execute(
+            """
+            SELECT episode_key, analysis_text, summary_source, digest_date, digest_path, cost_path
+            FROM episode_analyses
+            """
+        ).fetchone()
+
+    assert episode_row == ("Good Feed:guid-1", "Good Feed", "Episode 1")
+    assert analysis_row[0:4] == ("Good Feed:guid-1", "episode analysis", "transcript", "2026-06-17")
+    assert analysis_row[4].endswith("2026-06-17.txt")
+    assert analysis_row[5].endswith("2026-06-17.json")
 
 
 def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai, monkeypatch):
@@ -282,6 +341,183 @@ def test_send_email_failure_prevents_state_update(isolated_paths, fake_openai, m
     assert not pd.STATE_PATH.exists()
     assert (pd.OUTPUT_DIR / "2026-06-17.txt").exists()
     assert (pd.COST_DIR / "2026-06-17.json").exists()
+
+
+def test_send_telegram_file_posts_file_attachment(tmp_path, monkeypatch):
+    attachment = tmp_path / "analysis.txt"
+    attachment.write_text("analysis body", encoding="utf-8")
+    captured = {}
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "telegram-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "123456")
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self):
+            return b'{"ok":true}'
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["headers"] = dict(request.header_items())
+        captured["body"] = request.data
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(pd.urllib.request, "urlopen", fake_urlopen)
+
+    pd.send_telegram_file(attachment, caption="analysis ready")
+
+    body = captured["body"]
+    assert captured["url"] == "https://api.telegram.org/bottelegram-token/sendDocument"
+    assert captured["timeout"] == 120
+    assert captured["headers"]["Content-type"].startswith("multipart/form-data; boundary=")
+    assert b'name="chat_id"' in body
+    assert b"123456" in body
+    assert b'name="caption"' in body
+    assert b"analysis ready" in body
+    assert b'name="document"; filename="analysis.txt"' in body
+    assert b"analysis body" in body
+
+
+def test_main_sends_single_telegram_file_without_loading_config(tmp_path, monkeypatch, capsys):
+    attachment = tmp_path / "analysis.txt"
+    attachment.write_text("analysis body", encoding="utf-8")
+    sent = {}
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "podcast_digest.py",
+            "--send-telegram-file",
+            str(attachment),
+            "--telegram-caption",
+            "analysis ready",
+        ],
+    )
+
+    def send_telegram_file(file_path, caption=""):
+        sent["file_path"] = file_path
+        sent["caption"] = caption
+
+    monkeypatch.setattr(pd, "send_telegram_file", send_telegram_file)
+
+    result = pd.main()
+
+    assert result == 0
+    assert sent == {"file_path": attachment, "caption": "analysis ready"}
+    assert f"Telegram file sent: {attachment}" in capsys.readouterr().out
+
+
+def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "sources.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "timezone": "Asia/Taipei",
+                "email": {"recipient": "reader@example.test"},
+                "sources": [{"name": "Good Feed", "type": "podcast_rss", "url": "https://example.test/rss.xml"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data"
+    (data_dir / "digests").mkdir(parents=True)
+    (data_dir / "digests" / "2026-06-17.txt").write_text(
+        "### Good Feed - Episode 1\n\nepisode analysis",
+        encoding="utf-8",
+    )
+    pd.save_json(
+        data_dir / "state.json",
+        {
+            "processed": {
+                "Good Feed:guid-1": {
+                    "source": "Good Feed",
+                    "title": "Episode 1",
+                    "guid": "guid-1",
+                    "processed_at": "2026-06-17T09:00:00+08:00",
+                    "digest_date": "2026-06-17",
+                    "summary_source": "transcript",
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(pd, "DATA_DIR", data_dir)
+    monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.setattr(sys, "argv", ["podcast_digest.py", "--config", str(config_path), "--backfill-analyses"])
+
+    result = pd.main()
+
+    assert result == 0
+    assert "Backfilled episode analyses: imported=1, skipped=0" in capsys.readouterr().out
+    with sqlite3.connect(data_dir / "podcast_tracker.db") as connection:
+        count = connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0]
+    assert count == 1
+
+
+def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "sources.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "timezone": "Asia/Taipei",
+                "email": {"recipient": "reader@example.test"},
+                "sources": [{"name": "Good Feed", "type": "podcast_rss", "url": "https://example.test/rss.xml"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    data_dir = tmp_path / "data"
+    monkeypatch.setattr(pd, "DATA_DIR", data_dir)
+    monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
+    monkeypatch.setattr(pd, "SYNTHESIS_OUTPUT_DIR", data_dir / "synthesis_reports")
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "podcast_digest.py",
+            "--config",
+            str(config_path),
+            "--generate-synthesis",
+            "scheduled",
+            "--synthesis-generated-at",
+            "2026-06-22T08:00:00+08:00",
+        ],
+    )
+
+    result = pd.main()
+
+    assert result == 0
+    assert "Synthesis report written: status=empty" in capsys.readouterr().out
+    reports = pd.EpisodeAnalysisStore(data_dir / "podcast_tracker.db").list_synthesis_reports()
+    assert reports[0].status == "empty"
+    assert reports[0].input_analysis_count == 0
+    assert reports[0].output_path.exists()
+
+
+def test_synthesis_period_from_args_accepts_explicit_period():
+    args = argparse.Namespace(
+        synthesis_generated_at="2026-06-22T08:00:00+08:00",
+        synthesis_period_start="2026-06-10T00:00:00+08:00",
+        synthesis_period_end="2026-06-12T23:59:59+08:00",
+        synthesis_report_type="ad-hoc",
+    )
+
+    period = pd.synthesis_period_from_args(args, ZoneInfo("Asia/Taipei"))
+
+    assert period.report_type == "ad-hoc"
+    assert period.period_start.isoformat() == "2026-06-10T00:00:00+08:00"
+    assert period.period_end.isoformat() == "2026-06-12T23:59:59+08:00"
+    assert period.generated_at.isoformat() == "2026-06-22T08:00:00+08:00"
 
 
 def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fake_openai, monkeypatch):

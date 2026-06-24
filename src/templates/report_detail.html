@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}{{ report.email_subject }}{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>{{ report.email_subject }}</h1>
+  <span class="status status-{{ report.status }}">{{ report.status }}</span>
+</section>
+
+<dl class="meta-grid">
+  <div><dt>報告類型</dt><dd>{{ report.report_type }}</dd></div>
+  <div><dt>期間</dt><dd>{{ report.period_start }} 至 {{ report.period_end }}</dd></div>
+  <div><dt>產生時間</dt><dd>{{ report.generated_at }}</dd></div>
+  <div><dt>輸入分析數</dt><dd>{{ report.input_analysis_count }}</dd></div>
+  <div><dt>Prompt</dt><dd>{{ report.prompt_version or "未記錄" }}</dd></div>
+  <div><dt>Model</dt><dd>{{ report.model or "未記錄" }}</dd></div>
+  <div><dt>Estimated Cost</dt><dd>{{ report.cost_metadata.total_estimated_usd if report.cost_metadata.total_estimated_usd is defined else "未記錄" }}</dd></div>
+  <div><dt>Email Delivery</dt><dd>尚未串接</dd></div>
+</dl>
+{% if report.error_summary %}
+  <section class="notice">錯誤摘要：{{ report.error_summary }}</section>
+{% endif %}
+
+<section class="content">
+  {{ report.website_markdown | markdown }}
+</section>
+
+<section class="columns">
+  <div>
+    <h2>共同公司</h2>
+    <ul class="item-list">
+    {% for company in mentions.companies %}
+      <li><a href="/companies/{{ company.canonical_name }}">{{ company.display_name }}</a><span>{{ company.source_count }} / {{ company.episode_count }}</span></li>
+    {% else %}
+      <li class="muted">沒有共同公司</li>
+    {% endfor %}
+    </ul>
+  </div>
+  <div>
+    <h2>共同題材</h2>
+    <ul class="item-list">
+    {% for topic in mentions.topics %}
+      <li><a href="/topics/{{ topic.canonical_name }}">{{ topic.display_name }}</a><span>{{ topic.source_count }} / {{ topic.episode_count }}</span></li>
+    {% else %}
+      <li class="muted">沒有共同題材</li>
+    {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endblock %}

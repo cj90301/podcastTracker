@@ -1,8 +1,8 @@
 .env
-config/analysis-prompts.properties
 .python/
 .venv/
 data/
 tools/
+.tools/
 __pycache__/
 *.pyc

@@ -4,6 +4,7 @@ import argparse
 import base64
 import contextlib
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -13,32 +14,32 @@ import sys
 import tempfile
 import textwrap
 import urllib.request
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
-from email.utils import parsedate_to_datetime
-from html import unescape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from analysis_backfill import backfill_episode_analyses
+from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
-from text_utils import HTMLTextExtractor
-
-NS = {
-    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
-    "content": "http://purl.org/rss/1.0/modules/content/",
-}
+from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_period
+from synthesis_reports import extract_mentions_with_model, generate_scheduled_synthesis_report
+from text_utils import normalize_text
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
+PROMPT_YAML_PATH = ROOT / "config" / "analysis_prompts.yaml"
+PROMPT_YAML_EXAMPLE_PATH = ROOT / "config" / "analysis_prompts.yaml.example"
 PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
 PROMPT_PROPERTIES_EXAMPLE_PATH = ROOT / "config" / "analysis-prompts.properties.example"
 DATA_DIR = ROOT / "data"
+ANALYSIS_DB_PATH = DATA_DIR / "podcast_tracker.db"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
+SYNTHESIS_OUTPUT_DIR = DATA_DIR / "synthesis_reports"
 AUDIO_DIR = DATA_DIR / "audio"
 COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
@@ -50,10 +51,6 @@ DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
 DEFAULT_SUMMARY_INPUT_USD_PER_1M = "0.15"
 DEFAULT_SUMMARY_OUTPUT_USD_PER_1M = "0.60"
-NS = {
-    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
-    "content": "http://purl.org/rss/1.0/modules/content/",
-}
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -158,6 +155,16 @@ class EpisodeSummaryResult:
     transcription_error: str | None = None
 
 
+@dataclass
+class PendingEpisodeAnalysis:
+    episode: Episode
+    analysis_text: str
+    analysis_created_at: datetime
+    summary_source: str
+    digest_date: str
+    transcription_error: str | None = None
+
+
 class RunLogger:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -174,15 +181,6 @@ class RunLogger:
             line = f"{line} | {payload}"
         self._file.write(line + "\n")
         self._file.flush()
-
-
-def normalize_text(value: str) -> str:
-    value = unescape(value or "")
-    value = re.sub(r"<[^>]+>", " ", value)
-    value = re.sub(r"[ \t\r\f\v]+", " ", value)
-    value = re.sub(r"\n\s+", "\n", value)
-    value = re.sub(r"\n{3,}", "\n\n", value)
-    return value.strip()
 
 
 def env_float(name: str, default: str) -> float:
@@ -248,12 +246,75 @@ def load_properties(path: Path) -> dict[str, str]:
     return properties
 
 
+def load_simple_yaml(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+
+    values: dict[str, str] = {}
+    lines = path.read_text(encoding="utf-8").splitlines()
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        line = raw_line.strip()
+        index += 1
+        if not line or line.startswith("#"):
+            continue
+
+        match = re.match(r"^([A-Za-z0-9_]+):(?:\s*(.*))?$", raw_line)
+        if not match:
+            raise RuntimeError(f"Invalid YAML line {index} in {path}: expected key: value.")
+
+        key = match.group(1)
+        value = (match.group(2) or "").strip()
+        if value in {"|", "|-"}:
+            block_lines: list[str] = []
+            while index < len(lines):
+                block_line = lines[index]
+                if re.match(r"^[A-Za-z0-9_]+:", block_line):
+                    break
+                index += 1
+                if block_line.startswith("  "):
+                    block_lines.append(block_line[2:])
+                elif not block_line.strip():
+                    block_lines.append("")
+                else:
+                    raise RuntimeError(
+                        f"Invalid YAML block line {index} in {path}: expected two-space indentation."
+                    )
+            values[key] = "\n".join(block_lines).rstrip("\n") if value == "|-" else "\n".join(block_lines) + "\n"
+            continue
+
+        if (value.startswith('"') and value.endswith('"')) or (value.startswith("'") and value.endswith("'")):
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def load_prompt_file(path: Path) -> dict[str, str]:
+    suffixes = {suffix.lower() for suffix in path.suffixes}
+    if suffixes & {".yaml", ".yml"}:
+        return load_simple_yaml(path)
+    return load_properties(path)
+
+
 def load_prompt_templates() -> dict[str, str]:
-    prompt_path = Path(os.getenv("ANALYSIS_PROMPT_PROPERTIES", PROMPT_PROPERTIES_PATH))
-    if not prompt_path.exists() and prompt_path == PROMPT_PROPERTIES_PATH:
+    yaml_override = os.getenv("ANALYSIS_PROMPTS_YAML")
+    legacy_properties_override = os.getenv("ANALYSIS_PROMPT_PROPERTIES")
+
+    if yaml_override:
+        prompt_path = Path(yaml_override)
+    elif legacy_properties_override:
+        prompt_path = Path(legacy_properties_override)
+    elif PROMPT_YAML_PATH.exists():
+        prompt_path = PROMPT_YAML_PATH
+    elif PROMPT_YAML_EXAMPLE_PATH.exists():
+        prompt_path = PROMPT_YAML_EXAMPLE_PATH
+    elif PROMPT_PROPERTIES_PATH.exists():
+        prompt_path = PROMPT_PROPERTIES_PATH
+    else:
         prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
 
-    prompts = load_properties(prompt_path)
+    prompts = load_prompt_file(prompt_path)
     required = ["episode_analysis_prompt"]
     missing = [key for key in required if not prompts.get(key)]
     if missing:
@@ -267,105 +328,6 @@ def render_prompt_template(template_key: str, **values: object) -> str:
         return templates[template_key].format(**values).strip()
     except KeyError as exc:
         raise RuntimeError(f"Prompt template {template_key} references unknown placeholder: {exc}") from exc
-
-
-def html_to_text(value: str) -> str:
-    parser = HTMLTextExtractor()
-    parser.feed(value or "")
-    text = parser.text()
-    return text if text else normalize_text(value)
-
-
-def get_text(parent: ET.Element, tag: str, default: str = "") -> str:
-    node = parent.find(tag)
-    return normalize_text(node.text if node is not None and node.text else default)
-
-
-def get_namespaced_text(parent: ET.Element, path: str, default: str = "") -> str:
-    node = parent.find(path, NS)
-    return normalize_text(node.text if node is not None and node.text else default)
-
-
-def parse_duration(value: str) -> int | None:
-    if not value:
-        return None
-    value = value.strip()
-    if value.isdigit():
-        return int(value)
-    parts = value.split(":")
-    if not all(part.isdigit() for part in parts):
-        return None
-    total = 0
-    for part in parts:
-        total = total * 60 + int(part)
-    return total
-
-
-def fetch_url(url: str) -> bytes:
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "podcast-digest/0.1 (+local personal automation)",
-            "Accept": "application/rss+xml, application/xml, text/xml, */*",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=45) as response:
-        return response.read()
-
-
-def parse_rss(source: dict, tz: ZoneInfo) -> list[Episode]:
-    xml_bytes = fetch_url(source["url"])
-    root = ET.fromstring(xml_bytes)
-    channel = root.find("channel")
-    if channel is None:
-        raise ValueError(f"RSS channel not found: {source['name']}")
-
-    episodes: list[Episode] = []
-    for item in channel.findall("item"):
-        title = get_text(item, "title", "(untitled)")
-        guid = get_text(item, "guid", get_text(item, "link", title))
-        link = get_text(item, "link")
-        pub_text = get_text(item, "pubDate")
-        if not pub_text:
-            continue
-
-        pub_dt = parsedate_to_datetime(pub_text)
-        if pub_dt.tzinfo is None:
-            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
-        pub_dt = pub_dt.astimezone(tz)
-
-        encoded = get_namespaced_text(item, "content:encoded")
-        description = encoded or get_text(item, "description")
-        description = html_to_text(description)
-
-        enclosure = item.find("enclosure")
-        audio_url = enclosure.attrib.get("url") if enclosure is not None else None
-        duration = parse_duration(get_namespaced_text(item, "itunes:duration"))
-
-        episodes.append(
-            Episode(
-                source_name=source["name"],
-                title=title,
-                guid=guid,
-                link=link,
-                pub_dt=pub_dt,
-                description=description,
-                audio_url=audio_url,
-                duration_seconds=duration,
-            )
-        )
-    return episodes
-
-
-def load_json(path: Path, default):
-    if not path.exists():
-        return default
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def save_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def validate_config(config: dict) -> None:
@@ -414,25 +376,6 @@ def validate_config(config: dict) -> None:
 
     if errors:
         raise RuntimeError("Invalid config:\n- " + "\n- ".join(errors))
-
-
-def find_sources(config: dict, source_name: str | None) -> list[dict]:
-    sources = [source for source in config.get("sources", []) if source.get("type") == "podcast_rss"]
-    if not source_name:
-        return sources
-
-    matched = [source for source in sources if source.get("name") == source_name]
-    if not matched:
-        available = ", ".join(source.get("name", "(unnamed)") for source in sources)
-        raise RuntimeError(f"Source not found: {source_name}. Available sources: {available}")
-    return matched
-
-
-def latest_episode(source: dict, tz: ZoneInfo) -> Episode:
-    episodes = parse_rss(source, tz)
-    if not episodes:
-        raise RuntimeError(f"No episodes found for source: {source['name']}")
-    return max(episodes, key=lambda episode: episode.pub_dt)
 
 
 def selected_dates(target: date, lookback_days: int) -> set[date]:
@@ -644,6 +587,12 @@ def compress_audio_command(audio_path: Path) -> int:
     print(f"Compressed audio written to {compressed}")
     print(f"Original: {original_mb:.2f} MB")
     print(f"Compressed: {compressed_mb:.2f} MB ({ratio:.1%})")
+    return 0
+
+
+def send_telegram_file_command(file_path: Path, caption: str = "") -> int:
+    send_telegram_file(file_path, caption=caption)
+    print(f"Telegram file sent: {file_path}")
     return 0
 
 
@@ -1156,6 +1105,64 @@ def send_email(config: dict, subject: str, body: str) -> None:
         smtp.send_message(message)
 
 
+def _multipart_form_data(fields: dict[str, str], files: dict[str, Path]) -> tuple[bytes, str]:
+    boundary = f"podcast-digest-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+    body = bytearray()
+
+    for name, value in fields.items():
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        body.extend(str(value).encode("utf-8"))
+        body.extend(b"\r\n")
+
+    for name, path in files.items():
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(
+            (
+                f'Content-Disposition: form-data; name="{name}"; filename="{path.name}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
+            ).encode("utf-8")
+        )
+        body.extend(path.read_bytes())
+        body.extend(b"\r\n")
+
+    body.extend(f"--{boundary}--\r\n".encode("utf-8"))
+    return bytes(body), boundary
+
+
+def send_telegram_file(file_path: Path, caption: str = "") -> None:
+    if not file_path.exists():
+        raise RuntimeError(f"Telegram attachment not found: {file_path}")
+    if not file_path.is_file():
+        raise RuntimeError(f"Telegram attachment must be a file: {file_path}")
+
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    missing = [name for name, value in {
+        "TELEGRAM_BOT_TOKEN": bot_token,
+        "TELEGRAM_CHAT_ID": chat_id,
+    }.items() if not value]
+    if missing:
+        raise RuntimeError(f"Missing Telegram settings: {', '.join(missing)}")
+
+    fields = {"chat_id": chat_id}
+    if caption:
+        fields["caption"] = caption
+    body, boundary = _multipart_form_data(fields, {"document": file_path})
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{bot_token}/sendDocument",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if not payload.get("ok"):
+        description = payload.get("description", "Telegram sendDocument failed.")
+        raise RuntimeError(description)
+
+
 def create_run_logger(target: date) -> RunLogger:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return RunLogger(LOG_DIR / f"{target.isoformat()}-{timestamp}.log")
@@ -1175,10 +1182,94 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
     parser.add_argument("--compress-audio", type=Path, help="Compress a local audio file for transcription.")
     parser.add_argument("--analyze-audio", type=Path, help="Transcribe and analyze a local audio file.")
+    parser.add_argument("--send-telegram-file", type=Path, help="Send a single local file as a Telegram attachment.")
+    parser.add_argument("--telegram-caption", default="", help="Caption used with --send-telegram-file.")
+    parser.add_argument("--backfill-analyses", action="store_true", help="Import existing analysis artifacts into SQLite.")
+    parser.add_argument(
+        "--generate-synthesis",
+        choices=["scheduled"],
+        help="Generate a synthesis report from stored episode analyses.",
+    )
+    parser.add_argument("--synthesis-generated-at", help="Synthesis generated_at timestamp, ISO format.")
+    parser.add_argument("--synthesis-period-start", help="Explicit synthesis period start timestamp, ISO format.")
+    parser.add_argument("--synthesis-period-end", help="Explicit synthesis period end timestamp, ISO format.")
+    parser.add_argument("--synthesis-report-type", help="Report type used with an explicit synthesis period.")
     parser.add_argument("--audio-title", default="", help="Title used with --analyze-audio.")
     parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
     parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
     return parser.parse_args()
+
+
+def parse_local_datetime(value: str, tz: ZoneInfo) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(tz) if parsed.tzinfo else parsed.replace(tzinfo=tz)
+
+
+def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> SynthesisReportPeriod:
+    generated_at = (
+        parse_local_datetime(args.synthesis_generated_at, tz)
+        if args.synthesis_generated_at
+        else datetime.now(tz)
+    )
+    if args.synthesis_period_start or args.synthesis_period_end:
+        if not args.synthesis_period_start or not args.synthesis_period_end:
+            raise RuntimeError("--synthesis-period-start and --synthesis-period-end must be provided together.")
+        return SynthesisReportPeriod(
+            report_type=args.synthesis_report_type or "scheduled",
+            period_start=parse_local_datetime(args.synthesis_period_start, tz),
+            period_end=parse_local_datetime(args.synthesis_period_end, tz),
+            generated_at=generated_at,
+        )
+    return scheduled_synthesis_report_period(generated_at, tz)
+
+
+def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
+    period = synthesis_period_from_args(args, tz)
+    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    cost_tracker = CostTracker()
+    prompts = load_prompt_templates()
+    model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+
+    def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
+        try:
+            from openai import OpenAI
+        except ModuleNotFoundError as exc:
+            raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+        return call_openai_chat(
+            OpenAI(),
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            cost_tracker=cost_tracker,
+        )
+
+    def mention_extractor(*, analyses, website_markdown):
+        return extract_mentions_with_model(
+            client=None,
+            chat=synthesis_chat,
+            model=model,
+            analyses=analyses,
+            website_markdown=website_markdown,
+            cost_tracker=cost_tracker,
+        )
+
+    result = generate_scheduled_synthesis_report(
+        client=None,
+        store=store,
+        period=period,
+        output_dir=SYNTHESIS_OUTPUT_DIR,
+        prompts=prompts,
+        chat=synthesis_chat,
+        model=model,
+        cost_tracker=cost_tracker,
+        mention_extractor=mention_extractor,
+    )
+    print(
+        "Synthesis report written: "
+        f"status={result.status} id={result.report_id} "
+        f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
+    )
+    return 0
 
 
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
@@ -1191,6 +1282,8 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     COST_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
+    cost_path = COST_DIR / f"{target.isoformat()}.json"
 
     run_logger = create_run_logger(target)
     with contextlib.closing(run_logger):
@@ -1243,6 +1336,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         cost_tracker = CostTracker()
         episode_summaries: list[tuple[Episode, str]] = []
         pending_state_records: list[tuple[str, dict]] = []
+        pending_analysis_records: list[PendingEpisodeAnalysis] = []
 
         for episode in pending:
             print(f"Processing {episode.source_name}: {episode.title}")
@@ -1259,12 +1353,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 episode_summaries.append((episode, result.summary))
 
                 if not args.dry_run:
+                    processed_at = datetime.now(tz)
                     state_record = {
                         "source": episode.source_name,
                         "title": episode.title,
                         "guid": episode.guid,
                         "pub_dt": episode.pub_dt.isoformat(),
-                        "processed_at": datetime.now(tz).isoformat(),
+                        "processed_at": processed_at.isoformat(),
                         "digest_date": target.isoformat(),
                         "delivery_status": "pending_email",
                         "summary_source": result.summary_source,
@@ -1272,6 +1367,16 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     if result.transcription_error:
                         state_record["transcription_error"] = result.transcription_error
                     pending_state_records.append((episode.key, state_record))
+                    pending_analysis_records.append(
+                        PendingEpisodeAnalysis(
+                            episode=episode,
+                            analysis_text=result.summary,
+                            analysis_created_at=processed_at,
+                            summary_source=result.summary_source,
+                            digest_date=target.isoformat(),
+                            transcription_error=result.transcription_error,
+                        )
+                    )
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
             except Exception as exc:  # Keep the digest running even if one episode fails.
                 error = ProcessingError(
@@ -1298,9 +1403,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         if processing_errors:
             digest += "\n\n## 處理錯誤\n" + "\n".join(f"- {error.format()}" for error in processing_errors)
 
-        output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
         output_path.write_text(digest, encoding="utf-8")
-        cost_path = COST_DIR / f"{target.isoformat()}.json"
         save_json(
             cost_path,
             {
@@ -1322,6 +1425,24 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             },
         )
         run_logger.log("cost", "cost report written", path=cost_path)
+
+        if pending_analysis_records:
+            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            for record in pending_analysis_records:
+                store.save_episode_analysis(
+                    EpisodeAnalysisRecord(
+                        episode=record.episode,
+                        analysis_text=record.analysis_text,
+                        analysis_created_at=record.analysis_created_at,
+                        summary_source=record.summary_source,
+                        digest_date=record.digest_date,
+                        model=os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"),
+                        digest_path=output_path,
+                        cost_path=cost_path,
+                        transcription_error=record.transcription_error,
+                    )
+                )
+            run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
         subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} {target.isoformat()}"
         if args.dry_run:
@@ -1371,12 +1492,21 @@ def main() -> int:
     if args.compress_audio:
         return compress_audio_command(args.compress_audio)
 
+    if args.send_telegram_file:
+        return send_telegram_file_command(args.send_telegram_file, caption=args.telegram_caption)
+
     if args.analyze_audio:
         return analyze_audio_command(args)
 
     config = load_json(args.config, default={})
     validate_config(config)
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
+    if args.backfill_analyses:
+        result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
+        print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
+        return 0
+    if args.generate_synthesis:
+        return run_synthesis_command(args, tz)
     if args.latest_only:
         return process_single_episode_command(args, config, tz)
     return run_daily_digest(args, config, tz)

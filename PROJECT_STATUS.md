@@ -1,12 +1,26 @@
 # Project Status
 
-更新日期：2026-06-17
+更新日期：2026-06-22
 
 ## 目前階段
 
-目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
+目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。新增產品目標為：**每週一、四早上 08:00 產生期間綜整報告，並用本機網站隨時查看分析與綜整結果**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
 
-目前處於 **Stage 1: 單集與每日 Digest 穩定產出** 後段，並準備進入 **Stage 1.8: Reliability Gate**。
+目前處於 **Stage 1.8: Reliability Gate** 與 **Stage 2: 每日 Email 交付主線** 的交界；同時已完成 **Stage 3.5: 週一/週四綜整與本機網站** 的 PRD、domain language、ADR、prompt 與 GitHub issue 拆分。
+
+## 最新進度摘要
+
+- 已建立 `PRD_WEEKLY_SYNTHESIS_AND_LOCAL_WEB.md`，定義週一/週四綜整、本機 SQLite、本機網站、empty/failed report 與 email metadata 規則。
+- 已建立 `CONTEXT.md`，統一 Episode Analysis、Daily Digest、Synthesis Report、Source Reference、Cross-Source Signal 等專案語言。
+- 已建立 ADR：
+  - `docs/adr/0001-sqlite-for-local-analysis-store.md`
+  - `docs/adr/0002-local-first-read-only-web-viewer.md`
+- 已新增 YAML prompt 設定：
+  - `config/analysis_prompts.yaml`
+  - `config/analysis_prompts.yaml.example`
+- 已保留 legacy properties prompt 支援，程式現在預設優先讀 YAML，並可 fallback 到 properties。
+- 已建立週一/週四綜整實作 issues：GitHub #36 到 #42。
+- 最新測試結果：`33 passed`。
 
 ## 階段狀態
 
@@ -23,25 +37,28 @@
 - 已完成：下載、壓縮、切段、轉錄與中文摘要。
 - 已完成：每日流程逐集執行分析，每集產生各自摘要；每日 digest 只組裝結果，不做跨集二次整合。
 - 已完成：輸出 UTF-8 TXT 分析結果。
-- 已實作，待驗證：`--source-name` 搭配 `--latest-only`。
-- 已實作，待驗證：單集與每日流程輸出成本 JSON。
-- 待補強：每集摘要需穩定保留 episode link。
-- 待補強：`--dry-run` 行為需測試鎖住。
+- 已完成：`--source-name` 搭配 `--latest-only`。
+- 已完成：單集與每日流程輸出成本 JSON。
+- 已完成：每日 digest 保留每集 episode link；無 link 時明確標示。
+- 已完成：`--dry-run` 不更新 `data/state.json` 的測試覆蓋。
+- 已完成：prompt 設定改為優先讀 `config/analysis_prompts.yaml`，並保留 legacy properties fallback。
 
 ### Stage 1.8: Reliability Gate
 
-- 待執行：完整 logging/error handling。
-- 待執行：config validation。
-- 待執行：description fallback。
-- 待執行：state delivery metadata，例如 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
-- 待執行：`--dry-run --send-email` 只模擬、不寄信、不寫 state。
+- 已完成：run log 基礎設施與多處流程 log。
+- 已完成：config validation 測試，錯誤訊息可指出設定缺口。
+- 已完成：description-only 與 description-fallback 摘要路徑。
+- 已完成：state delivery metadata 基礎欄位，例如 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
+- 已完成：email 失敗時不更新 state 的測試覆蓋。
+- 待補強：`--dry-run --send-email` 完整預覽 recipient、subject、body，且不連 SMTP、不寫 state。
 
 ### Stage 2: 每日 Email 交付主線
 
 - 已存在：寄信功能與 Gmail SMTP 設定欄位。
-- 待執行：每日 email 模板改為純文字 Markdown 狀態報告。
+- 已完成：每日 digest 以純文字 Markdown 保存並可寄出。
+- 已完成：部分 RSS 或 episode 失敗時仍保留成功摘要，並列出錯誤。
 - 待執行：沒有新集數也寄 email，列出所有追蹤頻道。
-- 待執行：部分失敗仍寄 email，分為成功摘要、無新集數、失敗需人工確認。
+- 待執行：每日 email 模板收斂為正式狀態報告，明確分為成功摘要、無新集數、失敗需人工確認。
 - 待執行：成本/集數警示門檻。
 
 ### Stage 3: Windows 排程與 7 天驗收
@@ -50,9 +67,24 @@
 - 待驗證：排程可在本機每天穩定執行。
 - 待驗證：連續 7 天每日收到 email。
 
+### Stage 3.5: 週一/週四綜整與本機網站
+
+- 已決策：每日 digest 不被取代，仍作為逐集分析與資料收集管線。
+- 已決策：週一/週四綜整以每日逐集分析後產生的內容為資料來源。
+- 已決策：週一 08:00 報告涵蓋上週四 00:00 到週日 23:59；週四 08:00 報告涵蓋本週一 00:00 到週三 23:59，時區為 `Asia/Taipei`。
+- 已決策：報告期間以分析結果產生時間為準，不以 episode 發布日為準。
+- 已決策：第一版使用本機 SQLite 與本機網站，之後保留對外部署路徑。
+- 已完成：PRD、CONTEXT glossary 與 ADR。
+- 已完成：週一/週四綜整 prompt 已加入 YAML prompt 設定。
+- 已完成：GitHub issue #36 到 #42 已建立，並標記 `ready-for-agent`。
+- 待執行：新增 SQLite schema，保存 episode、逐集分析、綜整報告、題材與公司來源。
+- 待執行：新增週一/週四綜整流程與 email 精簡版。
+- 待執行：新增 FastAPI + Jinja/HTMX 本機網站。
+
 ### Stage 4: 擴頻道與 Prompt/Model 評測
 
 - 已開始：分析 prompt 已調整為更保守的市場筆記格式。
+- 已完成：prompt 從 properties 遷移到 YAML，較適合維護多行 prompt。
 - 待執行：擴充到 5 到 10 個頻道。
 - 待執行：prompt version 與 model 成本/品質評測。
 
@@ -83,6 +115,26 @@
 - 記錄已處理 episode，避免重複處理。
 - 可選擇寄送 email。
 - 可用 Windows Scheduled Task 自動執行。
+- 可使用 YAML prompt 設定維護逐集分析與週一/週四綜整 prompt。
+
+## 已建立 GitHub Issues
+
+### 週一/週四綜整與本機網站
+
+- #36 Persist Episode Analyses to SQLite
+- #37 Backfill Existing Episode Analyses Into SQLite
+- #38 Generate Scheduled Synthesis Report Periods
+- #39 Create Synthesis Reports From Episode Analyses
+- #40 Persist Mentions and Source References
+- #41 Build Read-Only Local Web Viewer
+- #42 Send Scheduled Synthesis Email Summary
+
+### 建議下一步
+
+1. 優先完成 #36，讓每日流程產出的 Episode Analysis 進入 SQLite。
+2. 接著完成 #38 與 #39，打通最小可用的 Scheduled Synthesis Report。
+3. 完成 #40 後再做 #41 local web viewer，避免網站先於資料模型長歪。
+4. #42 可在 #39 後平行處理，先寄出 completed/empty/failed 的精簡報告。
 
 ## 建議 Issue 開立方式
 
@@ -223,6 +275,28 @@ Acceptance Criteria：
 - [ ] 每天執行結果有 log 可查。
 - [ ] 7 天內無 SMTP 失敗、排程未啟動、state 誤更新或漏信。
 
+### Issue 7.5: 建立週一/週四綜整與本機網站
+
+Labels：`stage-3.5`, `synthesis`, `web`, `database`
+
+Scope：
+
+- 新增 SQLite schema，讓每日逐集分析結果可被查詢與追溯。
+- 新增 backfill/import 指令，匯入既有分析 artifact。
+- 新增週一/週四期間計算與綜整報告產生流程。
+- 綜整報告列出共同題材、共同公司，以及來源節目與集數。
+- 新增本機網站查看最新綜整、歷史綜整、逐集分析、公司與題材頁。
+- 週一/週四 email 寄出精簡版，網站保存完整可追溯版。
+
+Acceptance Criteria：
+
+- [ ] 每日逐集分析完成後寫入 SQLite，並保留原本 TXT/JSON artifact。
+- [ ] 週一/週四報告期間符合 PRD 規則，且以分析產生時間為準。
+- [ ] 共同題材與共同公司至少需有 2 個 episode 來源。
+- [ ] 每個題材與公司都列出來源節目、集數、分析日期與原始 link。
+- [ ] 本機網站可查看最新報告、歷史報告與單集分析全文。
+- [ ] 週一/週四 email 提供 5 分鐘可讀的精簡版。
+
 ### Issue 8: 擴充 RSS 頻道設定到 5 到 10 個
 
 Labels：`stage-4`, `config`
@@ -292,5 +366,6 @@ Acceptance Criteria：
 2. Issue 3 到 4：完成 Reliability Gate。
 3. Issue 5 到 6：完成每日 email 交付主線。
 4. Issue 7：完成 Windows 排程與 7 天驗收。
-5. Issue 8 到 9：擴頻道與 prompt/model 評測。
-6. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。
+5. Issue 7.5：建立週一/週四綜整與本機網站。
+6. Issue 8 到 9：擴頻道與 prompt/model 評測。
+7. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。

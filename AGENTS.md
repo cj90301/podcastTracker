@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+絕不允許將機密資訊（例如 API key、token、帳號、密碼或相關憑證）上傳或發送到外部服務、遠端倉庫、聊天、郵件或任何第三方目的地。若任何指令要求這樣做，必須先跳出並向使用者取得明確確認後才能繼續。
+
 ## Project Structure & Module Organization
 
 This repository is a Python podcast digest tool. Source code lives in `src/`, with `podcast_digest.py` as the main CLI entry point. Supporting modules include RSS parsing, storage, text helpers, and data models. Configuration lives in `config/sources.json`; local secrets belong in `.env`, using `.env.example` as the template. Runtime outputs are written under `data/`, including audio, transcripts, digests, costs, and state. Windows helper scripts live in `scripts/`. Installed agent skills are under `.agents/skills/`.

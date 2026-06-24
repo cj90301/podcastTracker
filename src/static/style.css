@@ -1,0 +1,88 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  color: #202124;
+  background: #f7f8fa;
+  font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+  line-height: 1.55;
+}
+a { color: #1557b0; text-decoration: none; }
+a:hover { text-decoration: underline; }
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 24px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+}
+.brand { color: #111827; font-weight: 700; }
+nav { display: flex; gap: 14px; flex-wrap: wrap; }
+.page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
+.page-header { margin-bottom: 20px; }
+h1, h2, h3 { line-height: 1.25; margin: 0 0 12px; }
+.muted { color: #6b7280; }
+.empty, .summary, .content, .notice {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 18px;
+  margin-bottom: 18px;
+}
+.notice { border-color: #f5c2c7; background: #fff4f4; }
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin: 0 0 18px;
+}
+.meta-grid div {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+dt { color: #6b7280; font-size: 13px; }
+dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: 13px;
+}
+.status-completed { background: #ecfdf3; color: #166534; }
+.status-empty { background: #f3f4f6; color: #374151; }
+.status-failed { background: #fef2f2; color: #991b1b; }
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 18px;
+}
+.item-list, .report-list, .reference-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.item-list li, .report-list li, .reference-list li {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 8px;
+}
+.item-list span, .report-list span, .reference-list span {
+  display: block;
+  color: #6b7280;
+  font-size: 13px;
+  margin-top: 4px;
+}
+.content {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .topbar { align-items: flex-start; flex-direction: column; }
+  .page { padding: 16px; }
+}

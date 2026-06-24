@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}公司{% endblock %}
+{% block content %}
+<section class="page-header"><h1>公司</h1></section>
+<ul class="item-list">
+{% for company in companies %}
+  <li>
+    <a href="/companies/{{ company.name }}">{{ company.display_name }}</a>
+    <span>{{ company.source_count }} sources / {{ company.episode_count }} episodes</span>
+  </li>
+{% else %}
+  <li class="muted">尚無公司資料</li>
+{% endfor %}
+</ul>
+{% endblock %}
