@@ -1,12 +1,21 @@
 # Project Status
 
-更新日期：2026-06-22
+更新日期：2026-06-24
 
 ## 目前階段
 
-目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。新增產品目標為：**每週一、四早上 08:00 產生期間綜整報告，並用本機網站隨時查看分析與綜整結果**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
+目前專案主成功標準已重新定義為：**財經 KOL 共識雷達**。
 
-目前處於 **Stage 1.8: Reliability Gate** 與 **Stage 2: 每日 Email 交付主線** 的交界；同時已完成 **Stage 3.5: 週一/週四綜整與本機網站** 的 PRD、domain language、ADR、prompt 與 GitHub issue 拆分。
+系統應定期取得追蹤的財經 podcast 內容，讓使用者：
+
+1. 每天收到「KOL 共識雷達」與每集節目分析內容。
+2. 每週一、四收到期間內節目的「題材熱度與共識週報」。
+3. 在本機網站依題材、公司、節目瀏覽，並查看所有產生過的綜整內容與報告。
+4. 在每集分析中取得題材、公司、產業、宏觀關鍵字，以及每個題材的偏多/偏空/中性語氣。
+
+NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞 KOL 共識雷達主線。
+
+目前處於 **Stage 1.8: Reliability Gate** 與 **Stage 2: 每日 KOL 共識雷達 Email** 的交界；同時已有 **Stage 3.5: 週一/週四題材熱度與共識週報、本機網站** 的 PRD、domain language、ADR、prompt、資料庫與網站雛形。
 
 ## 最新進度摘要
 
@@ -20,7 +29,9 @@
   - `config/analysis_prompts.yaml.example`
 - 已保留 legacy properties prompt 支援，程式現在預設優先讀 YAML，並可 fallback 到 properties。
 - 已建立週一/週四綜整實作 issues：GitHub #36 到 #42。
-- 最新測試結果：`33 passed`。
+- 目前程式已包含 SQLite 分析儲存、mention extraction、週期計算、synthesis report、本機 web app 與相關測試檔。
+- 需要把新產品目標補進現有 prompt/schema：每集分析要穩定抽取題材、公司、產業、宏觀關鍵字，並判斷題材語氣。
+- 上次記錄測試結果為 `33 passed`；拉取最新 master 後尚未在本分支重新執行完整測試。
 
 ## 階段狀態
 
@@ -42,6 +53,8 @@
 - 已完成：每日 digest 保留每集 episode link；無 link 時明確標示。
 - 已完成：`--dry-run` 不更新 `data/state.json` 的測試覆蓋。
 - 已完成：prompt 設定改為優先讀 `config/analysis_prompts.yaml`，並保留 legacy properties fallback。
+- 待調整：逐集分析格式需升級為「可結構化抽取」的 KOL 分析內容，至少包含題材、公司、產業、宏觀關鍵字、題材語氣、代表論點與風險。
+- 待調整：分析 artifact 與 SQLite 欄位需能支援每日 KOL 共識雷達與週報統計，不只保存自然語言摘要。
 
 ### Stage 1.8: Reliability Gate
 
@@ -52,11 +65,12 @@
 - 已完成：email 失敗時不更新 state 的測試覆蓋。
 - 待補強：`--dry-run --send-email` 完整預覽 recipient、subject、body，且不連 SMTP、不寫 state。
 
-### Stage 2: 每日 Email 交付主線
+### Stage 2: 每日 KOL 共識雷達 Email
 
 - 已存在：寄信功能與 Gmail SMTP 設定欄位。
 - 已完成：每日 digest 以純文字 Markdown 保存並可寄出。
 - 已完成：部分 RSS 或 episode 失敗時仍保留成功摘要，並列出錯誤。
+- 待調整：每日 email 開頭需從普通狀態總覽升級為「KOL 共識雷達」，包含今日共識題材、升溫題材、主要分歧、單集但值得追蹤、宏觀關鍵字。
 - 待執行：沒有新集數也寄 email，列出所有追蹤頻道。
 - 待執行：每日 email 模板收斂為正式狀態報告，明確分為成功摘要、無新集數、失敗需人工確認。
 - 待執行：成本/集數警示門檻。
@@ -67,19 +81,20 @@
 - 待驗證：排程可在本機每天穩定執行。
 - 待驗證：連續 7 天每日收到 email。
 
-### Stage 3.5: 週一/週四綜整與本機網站
+### Stage 3.5: 週一/週四題材熱度與共識週報、本機網站
 
 - 已決策：每日 digest 不被取代，仍作為逐集分析與資料收集管線。
-- 已決策：週一/週四綜整以每日逐集分析後產生的內容為資料來源。
+- 已決策：週一/週四題材熱度與共識週報以每日逐集分析後產生的內容為資料來源。
 - 已決策：週一 08:00 報告涵蓋上週四 00:00 到週日 23:59；週四 08:00 報告涵蓋本週一 00:00 到週三 23:59，時區為 `Asia/Taipei`。
 - 已決策：報告期間以分析結果產生時間為準，不以 episode 發布日為準。
 - 已決策：第一版使用本機 SQLite 與本機網站，之後保留對外部署路徑。
 - 已完成：PRD、CONTEXT glossary 與 ADR。
 - 已完成：週一/週四綜整 prompt 已加入 YAML prompt 設定。
 - 已完成：GitHub issue #36 到 #42 已建立，並標記 `ready-for-agent`。
-- 待執行：新增 SQLite schema，保存 episode、逐集分析、綜整報告、題材與公司來源。
-- 待執行：新增週一/週四綜整流程與 email 精簡版。
-- 待執行：新增 FastAPI + Jinja/HTMX 本機網站。
+- 已完成/已存在：SQLite schema、analysis store、mention extraction、synthesis report、FastAPI + Jinja/HTMX 本機網站的第一版程式與測試檔已在最新 master 中出現。
+- 待驗證：在本分支重新執行測試與 CLI smoke check，確認最新 master 的資料庫、綜整與網站功能可正常運作。
+- 待調整：週報內容需明確改成「題材熱度與共識週報」，輸出題材熱度、共識度、語氣分布、相關公司/產業、宏觀關鍵字與來源 episode。
+- 待調整：本機網站需確認有題材、公司、節目瀏覽入口，並能看到所有歷史綜整內容與報告。
 
 ### Stage 4: 擴頻道與 Prompt/Model 評測
 
@@ -116,6 +131,8 @@
 - 可選擇寄送 email。
 - 可用 Windows Scheduled Task 自動執行。
 - 可使用 YAML prompt 設定維護逐集分析與週一/週四綜整 prompt。
+- 可使用本機 SQLite 保存分析資料與綜整報告雛形。
+- 可使用本機 web app 瀏覽分析與報告雛形。
 
 ## 已建立 GitHub Issues
 
@@ -131,10 +148,11 @@
 
 ### 建議下一步
 
-1. 優先完成 #36，讓每日流程產出的 Episode Analysis 進入 SQLite。
-2. 接著完成 #38 與 #39，打通最小可用的 Scheduled Synthesis Report。
-3. 完成 #40 後再做 #41 local web viewer，避免網站先於資料模型長歪。
-4. #42 可在 #39 後平行處理，先寄出 completed/empty/failed 的精簡報告。
+1. 先驗證最新 master 已拉入的 SQLite、mention extraction、synthesis report 與 web app 測試是否全綠。
+2. 調整逐集 prompt/schema，讓 episode analysis 穩定輸出題材、公司、產業、宏觀關鍵字與題材語氣。
+3. 將每日 email 改成「KOL 共識雷達 + 逐集分析」。
+4. 將週一/週四綜整改成「題材熱度與共識週報」，補齊熱度、共識度、語氣分布與來源追溯。
+5. 驗證本機網站可依題材、公司、節目瀏覽，也能查看所有歷史綜整與報告。
 
 ## 建議 Issue 開立方式
 
@@ -220,14 +238,15 @@ Acceptance Criteria：
 - [ ] fallback 摘要成功寄出後可寫 state。
 - [ ] `--force` 可重新處理已寄出的 episode。
 
-### Issue 5: 建立每日 Email Markdown 報告
+### Issue 5: 建立每日 KOL 共識雷達 Email
 
 Labels：`stage-2`, `email`
 
 Scope：
 
 - email 使用純文字 Markdown，不附檔。
-- 開頭 5 行內總覽。
+- 開頭 5 行內提供 KOL 共識雷達。
+- KOL 共識雷達包含今日共識題材、升溫題材、主要分歧、單集但值得追蹤、宏觀關鍵字。
 - 內容分為成功摘要、無新集數、失敗需人工確認。
 - 成功摘要區依 episode 分段呈現，直接使用每集已產生的摘要內容。
 - 不在 email 產生階段對多集摘要再做模型整合。
@@ -237,6 +256,7 @@ Scope：
 Acceptance Criteria：
 
 - [ ] 每日 email 必定寄出，除非 SMTP 本身失敗。
+- [ ] email 開頭可快速回答「今天多數 KOL 在講什麼、方向是否一致、哪些題材升溫」。
 - [ ] 空摘要 email 列出所有已檢查頻道。
 - [ ] 部分失敗 email 包含成功、無新集、失敗三區。
 - [ ] 成功摘要區保留每集標題、原始 link 與該集摘要，不混入其他集內容。
@@ -275,7 +295,7 @@ Acceptance Criteria：
 - [ ] 每天執行結果有 log 可查。
 - [ ] 7 天內無 SMTP 失敗、排程未啟動、state 誤更新或漏信。
 
-### Issue 7.5: 建立週一/週四綜整與本機網站
+### Issue 7.5: 建立週一/週四題材熱度與共識週報、本機網站
 
 Labels：`stage-3.5`, `synthesis`, `web`, `database`
 
@@ -284,7 +304,7 @@ Scope：
 - 新增 SQLite schema，讓每日逐集分析結果可被查詢與追溯。
 - 新增 backfill/import 指令，匯入既有分析 artifact。
 - 新增週一/週四期間計算與綜整報告產生流程。
-- 綜整報告列出共同題材、共同公司，以及來源節目與集數。
+- 綜整報告列出題材熱度、共識度、語氣分布、共同公司、共同產業、宏觀關鍵字，以及來源節目與集數。
 - 新增本機網站查看最新綜整、歷史綜整、逐集分析、公司與題材頁。
 - 週一/週四 email 寄出精簡版，網站保存完整可追溯版。
 
@@ -293,6 +313,8 @@ Acceptance Criteria：
 - [ ] 每日逐集分析完成後寫入 SQLite，並保留原本 TXT/JSON artifact。
 - [ ] 週一/週四報告期間符合 PRD 規則，且以分析產生時間為準。
 - [ ] 共同題材與共同公司至少需有 2 個 episode 來源。
+- [ ] 週報可看出哪些題材升溫、降溫、共識高、分歧高。
+- [ ] 題材語氣可彙總為偏多、偏空、中性與分歧。
 - [ ] 每個題材與公司都列出來源節目、集數、分析日期與原始 link。
 - [ ] 本機網站可查看最新報告、歷史報告與單集分析全文。
 - [ ] 週一/週四 email 提供 5 分鐘可讀的精簡版。
@@ -362,10 +384,11 @@ Acceptance Criteria：
 
 ## 建議優先順序
 
-1. Issue 1 到 2：完成 Stage 1 驗證。
-2. Issue 3 到 4：完成 Reliability Gate。
-3. Issue 5 到 6：完成每日 email 交付主線。
-4. Issue 7：完成 Windows 排程與 7 天驗收。
-5. Issue 7.5：建立週一/週四綜整與本機網站。
-6. Issue 8 到 9：擴頻道與 prompt/model 評測。
-7. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。
+1. 驗證最新 master 的測試與 smoke check。
+2. Issue 1 到 4：穩住逐集分析、狀態、fallback 與 delivery metadata。
+3. 新增/調整逐集結構化抽取：題材、公司、產業、宏觀關鍵字、題材語氣。
+4. Issue 5 到 6：完成每日 KOL 共識雷達 email。
+5. Issue 7.5：完成週一/週四題材熱度與共識週報、本機網站瀏覽。
+6. Issue 7：排程與 7 天驗收。
+7. Issue 8 到 9：擴頻道與 prompt/model 評測。
+8. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。

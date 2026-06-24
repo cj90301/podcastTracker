@@ -56,3 +56,17 @@ When creating a PR from this environment, prefer the GitHub REST API with `GITHU
 ## Security & Configuration Tips
 
 Never commit `.env`, API keys, SMTP passwords, downloaded audio, or generated private digests. Keep secrets in `.env`. Treat `data/` as runtime output, not source. Email sending should only happen with `--send-email`; use `--dry-run` when checking behavior without side effects.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and PRDs for this repo live in GitHub Issues. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+This repo uses the default engineering-skill triage labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This is a single-context repo with `CONTEXT.md` and root-level ADRs in `docs/adr/`. See `docs/agents/domain.md`.
