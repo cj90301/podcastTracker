@@ -12,6 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import podcast_digest as pd
+from analysis_store import SynthesisReportRecord
+from synthesis_reports import SynthesisGenerationResult
 
 
 @pytest.fixture(autouse=True)
@@ -502,6 +504,109 @@ def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monke
     assert reports[0].status == "empty"
     assert reports[0].input_analysis_count == 0
     assert reports[0].output_path.exists()
+
+
+def test_run_synthesis_command_sends_email_and_marks_delivery(isolated_paths, monkeypatch):
+    def fake_generate_scheduled_synthesis_report(**kwargs):
+        store = kwargs["store"]
+        period = kwargs["period"]
+        output_path = kwargs["output_dir"] / "report.md"
+        report_id = store.save_synthesis_report(
+            SynthesisReportRecord(
+                report_type=period.report_type,
+                status="completed",
+                period_start=period.period_start,
+                period_end=period.period_end,
+                generated_at=period.generated_at,
+                website_markdown="# full report",
+                email_markdown="# email summary",
+                email_subject="Synthesis email",
+                input_analysis_ids=[1],
+                input_analysis_count=1,
+                output_path=output_path,
+            )
+        )
+        return SynthesisGenerationResult(
+            report_id=report_id,
+            status="completed",
+            output_path=output_path,
+            input_analysis_count=1,
+        )
+
+    sent = {}
+    monkeypatch.setattr(pd, "generate_scheduled_synthesis_report", fake_generate_scheduled_synthesis_report)
+    monkeypatch.setattr(
+        pd,
+        "send_email",
+        lambda config, subject, body: sent.update({"subject": subject, "body": body}),
+    )
+    args = sample_args(
+        send_email=True,
+        synthesis_generated_at="2026-06-22T08:00:00+08:00",
+        synthesis_period_start=None,
+        synthesis_period_end=None,
+        synthesis_report_type=None,
+    )
+
+    result = pd.run_synthesis_command(args, sample_config(), ZoneInfo("Asia/Taipei"))
+
+    reports = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH).list_synthesis_reports()
+    assert result == 0
+    assert sent == {"subject": "Synthesis email", "body": "# email summary"}
+    assert reports[0].status == "completed"
+    assert reports[0].email_delivery_status == "delivered"
+    assert reports[0].emailed_at is not None
+    assert reports[0].email_error is None
+
+
+def test_run_synthesis_command_records_smtp_failure_without_failing_report(isolated_paths, monkeypatch):
+    def fake_generate_scheduled_synthesis_report(**kwargs):
+        store = kwargs["store"]
+        period = kwargs["period"]
+        output_path = kwargs["output_dir"] / "report.md"
+        report_id = store.save_synthesis_report(
+            SynthesisReportRecord(
+                report_type=period.report_type,
+                status="completed",
+                period_start=period.period_start,
+                period_end=period.period_end,
+                generated_at=period.generated_at,
+                website_markdown="# full report",
+                email_markdown="# email summary",
+                email_subject="Synthesis email",
+                input_analysis_ids=[1],
+                input_analysis_count=1,
+                output_path=output_path,
+            )
+        )
+        return SynthesisGenerationResult(
+            report_id=report_id,
+            status="completed",
+            output_path=output_path,
+            input_analysis_count=1,
+        )
+
+    monkeypatch.setattr(pd, "generate_scheduled_synthesis_report", fake_generate_scheduled_synthesis_report)
+    monkeypatch.setattr(
+        pd,
+        "send_email",
+        lambda config, subject, body: (_ for _ in ()).throw(RuntimeError("SMTP exploded")),
+    )
+    args = sample_args(
+        send_email=True,
+        synthesis_generated_at="2026-06-22T08:00:00+08:00",
+        synthesis_period_start=None,
+        synthesis_period_end=None,
+        synthesis_report_type=None,
+    )
+
+    result = pd.run_synthesis_command(args, sample_config(), ZoneInfo("Asia/Taipei"))
+
+    reports = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH).list_synthesis_reports()
+    assert result == 1
+    assert reports[0].status == "completed"
+    assert reports[0].email_delivery_status == "failed"
+    assert reports[0].email_error == "SMTP exploded"
 
 
 def test_synthesis_period_from_args_accepts_explicit_period():

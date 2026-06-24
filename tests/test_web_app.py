@@ -110,6 +110,11 @@ def seed_completed_report(db_path: Path) -> int:
             )
         ],
     )
+    store.update_synthesis_email_delivery(
+        report_id,
+        status="delivered",
+        emailed_at=datetime.fromisoformat("2026-06-22T08:01:00+08:00"),
+    )
     return report_id
 
 
@@ -160,6 +165,7 @@ def test_seeded_report_episode_company_and_topic_pages(tmp_path):
     assert "/episodes/1" in analyses.text
     assert "Feed A" in analyses.text
     assert "completed" in report.text
+    assert "delivered" in report.text
     assert "gpt-synthesis" in report.text
     assert "台積電" in report.text
     assert "AI server demand" in episode.text

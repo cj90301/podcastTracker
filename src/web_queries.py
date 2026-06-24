@@ -28,7 +28,8 @@ def list_reports(db_path: Path) -> list[dict]:
             """
             SELECT id, report_type, status, period_start, period_end, generated_at,
                    email_subject, input_analysis_count, prompt_version, model,
-                   cost_metadata_json, error_summary
+                   cost_metadata_json, error_summary, email_delivery_status,
+                   emailed_at, email_error
             FROM synthesis_reports
             ORDER BY generated_at DESC, id DESC
             """
@@ -48,7 +49,8 @@ def get_report(db_path: Path, report_id: int) -> dict | None:
             SELECT id, report_type, status, period_start, period_end, generated_at,
                    website_markdown, email_markdown, email_subject,
                    input_analysis_ids_json, input_analysis_count, prompt_version,
-                   model, cost_metadata_json, error_summary, output_path
+                   model, cost_metadata_json, error_summary, output_path,
+                   email_delivery_status, emailed_at, email_error
             FROM synthesis_reports
             WHERE id = ?
             """,
