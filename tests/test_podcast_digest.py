@@ -470,10 +470,51 @@ def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
 
     pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", "body")
 
-    raw = captured["message"].as_string()
+    message = captured["message"]
+    raw = message.as_string()
+    assert message.is_multipart()
     assert "Subject: [Podcast] KOL =?utf-8?" in raw
     assert "[Podcast] KOL 共識雷達" not in raw
     assert "charset=\"utf-8\"" in raw
+
+
+def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message):
+            captured["message"] = message
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    body = "# KOL 共識雷達\n\n## 今日摘要\n- AI 伺服器"
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", body)
+
+    message = captured["message"]
+    assert message.is_multipart()
+    parts = message.get_payload()
+    assert parts[0].get_content_type() == "text/plain"
+    assert parts[1].get_content_type() == "text/html"
+    html = parts[1].get_content()
+    assert "<h2>KOL 共識雷達</h2>" in html
+    assert "<li>AI 伺服器</li>" in html
+    assert "background: #f6f7fb" in html
 
 
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):

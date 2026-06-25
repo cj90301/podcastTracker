@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import urllib.request
+from html import escape
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from email.header import Header
@@ -1287,6 +1288,7 @@ def send_email(config: dict, subject: str, body: str) -> None:
     message["To"] = recipient
     message["Subject"] = encode_email_header(subject)
     message.set_content(body, charset="utf-8")
+    message.add_alternative(build_email_html(subject, body), subtype="html", charset="utf-8")
 
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
@@ -1295,6 +1297,94 @@ def send_email(config: dict, subject: str, body: str) -> None:
 
 def encode_email_header(value: str) -> str:
     return Header(value, "utf-8").encode()
+
+
+def build_email_html(subject: str, body: str) -> str:
+    lines = body.splitlines()
+    parts = [
+        "<!doctype html>",
+        "<html lang=\"zh-Hant\">",
+        "<head>",
+        "<meta charset=\"utf-8\" />",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />",
+        "<title>{}</title>".format(escape(subject)),
+        "<style>",
+        "body { margin: 0; padding: 0; background: #f6f7fb; color: #172033; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+        ".wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }",
+        ".card { background: #fff; border: 1px solid #e7ebf3; border-radius: 12px; overflow: hidden; box-shadow: 0 6px 24px rgba(18, 28, 45, 0.06); }",
+        ".hero { background: linear-gradient(135deg, #0f172a, #334155); color: #fff; padding: 24px 28px; }",
+        ".hero h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.2; }",
+        ".hero p { margin: 0; color: rgba(255, 255, 255, 0.82); font-size: 14px; }",
+        ".content { padding: 24px 28px 28px; }",
+        "h2, h3, h4 { margin: 24px 0 12px; line-height: 1.3; }",
+        "h2 { font-size: 20px; border-bottom: 1px solid #e7ebf3; padding-bottom: 8px; }",
+        "h3 { font-size: 16px; color: #334155; }",
+        "h4 { font-size: 14px; color: #475569; }",
+        "p { margin: 0 0 12px; line-height: 1.7; }",
+        "ul { margin: 0 0 16px 20px; padding: 0; }",
+        "li { margin: 6px 0; line-height: 1.6; }",
+        ".muted { color: #64748b; }",
+        ".section-gap { height: 8px; }",
+        "</style>",
+        "</head>",
+        "<body>",
+        "<div class=\"wrap\">",
+        "<div class=\"card\">",
+        "<div class=\"hero\">",
+        f"<h1>{escape(subject)}</h1>",
+        "<p>KOL 共識雷達與節目分析整理</p>",
+        "</div>",
+        "<div class=\"content\">",
+    ]
+    parts.extend(render_markdown_like_body(lines))
+    parts.extend(["</div>", "</div>", "</div>", "</body>", "</html>"])
+    return "\n".join(parts)
+
+
+def render_markdown_like_body(lines: list[str]) -> list[str]:
+    rendered: list[str] = []
+    in_list = False
+
+    def close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            rendered.append("</ul>")
+            in_list = False
+
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            close_list()
+            rendered.append("<div class=\"section-gap\"></div>")
+            continue
+        if stripped.startswith("# "):
+            close_list()
+            rendered.append(f"<h2>{escape(stripped[2:].strip())}</h2>")
+            continue
+        if stripped.startswith("## "):
+            close_list()
+            rendered.append(f"<h2>{escape(stripped[3:].strip())}</h2>")
+            continue
+        if stripped.startswith("### "):
+            close_list()
+            rendered.append(f"<h3>{escape(stripped[4:].strip())}</h3>")
+            continue
+        if stripped.startswith("#### "):
+            close_list()
+            rendered.append(f"<h4>{escape(stripped[5:].strip())}</h4>")
+            continue
+        if stripped.startswith(("- ", "* ")):
+            if not in_list:
+                rendered.append("<ul>")
+                in_list = True
+            rendered.append(f"<li>{escape(stripped[2:].strip())}</li>")
+            continue
+        close_list()
+        rendered.append(f"<p>{escape(stripped)}</p>")
+
+    close_list()
+    return rendered
 
 
 def _multipart_form_data(fields: dict[str, str], files: dict[str, Path]) -> tuple[bytes, str]:
