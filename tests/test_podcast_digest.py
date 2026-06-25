@@ -17,6 +17,7 @@ import podcast_digest as pd
 @pytest.fixture(autouse=True)
 def use_committed_prompt_example(monkeypatch):
     monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
+    monkeypatch.delenv("OPENAI_FORCE_TLS12", raising=False)
     monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
 
 
@@ -90,6 +91,48 @@ def fake_transcription_client():
             transcriptions=types.SimpleNamespace(create=lambda **kwargs: "transcript")
         )
     )
+
+
+def test_create_openai_client_defaults_to_sdk_client(monkeypatch):
+    calls = {}
+
+    def openai_client(**kwargs):
+        calls["kwargs"] = kwargs
+        return "client"
+
+    monkeypatch.delenv("OPENAI_FORCE_TLS12", raising=False)
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=openai_client))
+
+    client = pd.create_openai_client()
+
+    assert client == "client"
+    assert calls["kwargs"] == {}
+
+
+def test_create_openai_client_can_force_tls12(monkeypatch):
+    calls = {}
+
+    class FakeHttpxClient:
+        def __init__(self, **kwargs):
+            calls["httpx_kwargs"] = kwargs
+
+    def openai_client(**kwargs):
+        calls["openai_kwargs"] = kwargs
+        return "client"
+
+    monkeypatch.setenv("OPENAI_FORCE_TLS12", "true")
+    monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=openai_client))
+    monkeypatch.setitem(sys.modules, "httpx", types.SimpleNamespace(Client=FakeHttpxClient))
+
+    client = pd.create_openai_client()
+
+    assert client == "client"
+    assert calls["openai_kwargs"]["max_retries"] == 1
+    assert isinstance(calls["openai_kwargs"]["http_client"], FakeHttpxClient)
+    verify_context = calls["httpx_kwargs"]["verify"]
+    assert verify_context.minimum_version.name == "TLSv1_2"
+    assert verify_context.maximum_version.name == "TLSv1_2"
+    assert calls["httpx_kwargs"]["timeout"] == 20.0
 
 
 def test_validate_config_rejects_actionable_source_errors():
