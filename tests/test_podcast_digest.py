@@ -442,6 +442,40 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert item_count == 0
 
 
+def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            captured["host"] = host
+            captured["port"] = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            captured["login"] = (user, password)
+
+        def send_message(self, message):
+            captured["message"] = message
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", "body")
+
+    raw = captured["message"].as_string()
+    assert "Subject: [Podcast] KOL =?utf-8?" in raw
+    assert "[Podcast] KOL 共識雷達" not in raw
+    assert "charset=\"utf-8\"" in raw
+
+
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
     config = sample_config()

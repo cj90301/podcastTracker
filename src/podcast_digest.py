@@ -16,6 +16,7 @@ import textwrap
 import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from email.header import Header
 from email.message import EmailMessage
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -1284,12 +1285,16 @@ def send_email(config: dict, subject: str, body: str) -> None:
     message = EmailMessage()
     message["From"] = sender
     message["To"] = recipient
-    message["Subject"] = subject
-    message.set_content(body)
+    message["Subject"] = encode_email_header(subject)
+    message.set_content(body, charset="utf-8")
 
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
         smtp.send_message(message)
+
+
+def encode_email_header(value: str) -> str:
+    return Header(value, "utf-8").encode()
 
 
 def _multipart_form_data(fields: dict[str, str], files: dict[str, Path]) -> tuple[bytes, str]:
