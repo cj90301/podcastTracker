@@ -857,6 +857,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
             analysis = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
             analysis_path.write_text(analysis, encoding="utf-8")
+            analysis_created_at = datetime.now(tz)
 
             artifacts = {
                 "audio_path": str(audio_path),
@@ -870,11 +871,37 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             }
             write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
             run_logger.log("cost", "cost report written", source=episode.source_name, episode=episode.title, path=cost_path)
+            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            analysis_id = store.save_episode_analysis(
+                EpisodeAnalysisRecord(
+                    episode=episode,
+                    analysis_text=analysis,
+                    analysis_created_at=analysis_created_at,
+                    summary_source="transcript",
+                    digest_date=episode.pub_dt.date().isoformat(),
+                    model=os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"),
+                    digest_path=analysis_path,
+                    cost_path=cost_path,
+                    transcript_path=transcript_path,
+                    metadata={
+                        "kol_radar_signals": build_episode_radar_metadata(analysis),
+                        "single_episode_artifacts": artifacts,
+                    },
+                )
+            )
+            run_logger.log(
+                "analysis_store",
+                "single episode analysis persisted",
+                source=episode.source_name,
+                episode=episode.title,
+                analysis_id=analysis_id,
+            )
 
             summary = cost_tracker.summary()
             print(f"Transcript written to {transcript_path}")
             print(f"Analysis written to {analysis_path}")
             print(f"Cost report written to {cost_path}")
+            print(f"Episode analysis saved to SQLite with id {analysis_id}")
             print(f"Run log written to {run_logger.path}")
             print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
             run_logger.log("finish", "single episode run completed", cost=summary["total_estimated_usd"])

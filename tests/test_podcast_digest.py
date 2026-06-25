@@ -1036,7 +1036,19 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     monkeypatch.setattr(pd, "download_audio", lambda url, target: target.write_bytes(b"audio") or target)
     monkeypatch.setattr(pd, "compress_audio", lambda input_path, output_path: output_path.write_bytes(b"compressed") or output_path)
     monkeypatch.setattr(pd, "transcribe_audio_file", lambda client, audio_path, max_mb, cost_tracker=None: "transcript")
-    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "analysis")
+    monkeypatch.setattr(
+        pd,
+        "summarize_episode",
+        lambda client, ep, transcript, cost_tracker=None: (
+            "* **【AI 伺服器】**\n"
+            "  * **語氣：** 偏多\n"
+            "  * **產業：** 半導體\n"
+            "  * **宏觀：** 降息\n"
+            "  * **邏輯 / 現況：** AI server demand\n"
+            "  * **涉及標的：**\n"
+            "    * [台積電]：CoWoS demand\n"
+        ),
+    )
 
     result = pd.process_single_episode_command(
         sample_args(source_name="Good Feed", force=True),
@@ -1049,8 +1061,32 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     assert (pd.AUDIO_DIR / f"{slug}.mp3").read_bytes() == b"audio"
     assert (pd.COMPRESSED_AUDIO_DIR / f"{slug}-mono-{pd.DEFAULT_AUDIO_BITRATE}.mp3").read_bytes() == b"compressed"
     assert (pd.TRANSCRIPT_DIR / f"{slug}-transcript.txt").read_text(encoding="utf-8") == "transcript"
-    assert (pd.OUTPUT_DIR / f"{slug}-analysis.txt").read_text(encoding="utf-8") == "analysis"
+    analysis_path = pd.OUTPUT_DIR / f"{slug}-analysis.txt"
+    assert "AI server demand" in analysis_path.read_text(encoding="utf-8")
     assert (pd.COST_DIR / f"{slug}-cost.json").exists()
     log_files = list(pd.LOG_DIR.glob("*.log"))
     assert len(log_files) == 1
     assert "[cost] cost report written" in log_files[0].read_text(encoding="utf-8")
+    assert "[analysis_store] single episode analysis persisted" in log_files[0].read_text(encoding="utf-8")
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        episode_row = connection.execute(
+            "SELECT episode_key, podcast_source, title FROM episodes"
+        ).fetchone()
+        analysis_row = connection.execute(
+            """
+            SELECT analysis_text, summary_source, digest_date, digest_path,
+                   cost_path, transcript_path, metadata_json
+            FROM episode_analyses
+            """
+        ).fetchone()
+
+    assert episode_row == ("Good Feed:guid-1", "Good Feed", "Episode 1")
+    assert "AI server demand" in analysis_row[0]
+    assert analysis_row[1] == "transcript"
+    assert analysis_row[2] == "2026-06-17"
+    assert analysis_row[3].endswith(f"{slug}-analysis.txt")
+    assert analysis_row[4].endswith(f"{slug}-cost.json")
+    assert analysis_row[5].endswith(f"{slug}-transcript.txt")
+    metadata = json.loads(analysis_row[6])
+    assert metadata["kol_radar_signals"]["topics"][0]["stance"] == "bullish"
+    assert metadata["single_episode_artifacts"]["analysis_path"].endswith(f"{slug}-analysis.txt")
