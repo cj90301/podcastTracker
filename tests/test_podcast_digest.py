@@ -168,6 +168,91 @@ def test_build_daily_digest_preserves_each_episode_summary_without_combining(mon
     assert digest.index("summary for episode 1") < digest.index("summary for episode 2")
 
 
+class FakeCostTracker:
+    def __init__(self, total: float = 0.0) -> None:
+        self.total = total
+
+    def summary(self) -> dict:
+        return {"total_estimated_usd": self.total}
+
+
+def radar_summary(topic: str, stance: str, company: str, macro: str = "降息") -> str:
+    return (
+        f"* **【{topic}】**\n"
+        f"  * **語氣：** {stance}\n"
+        "  * **產業：** 半導體\n"
+        f"  * **宏觀：** {macro}\n"
+        f"  * **邏輯 / 現況：** {topic} demand\n"
+        "  * **涉及標的：**\n"
+        f"    * [{company}]：source thesis\n"
+    )
+
+
+def test_build_daily_digest_opens_with_kol_consensus_radar(monkeypatch):
+    first = sample_episode("Feed A", "AI Bull", "guid-1", "2026-06-17")
+    second = sample_episode("Feed B", "AI Bear", "guid-2", "2026-06-17")
+    third = sample_episode("Feed C", "Power", "guid-3", "2026-06-17")
+
+    digest = pd.build_daily_digest(
+        object(),
+        first.pub_dt.date(),
+        [
+            (first, radar_summary("AI 伺服器", "偏多", "台積電")),
+            (second, radar_summary("AI 伺服器", "偏空", "鴻海", macro="美元")),
+            (third, radar_summary("重電", "中性", "華城")),
+        ],
+        cost_tracker=FakeCostTracker(0.123456),
+        checked_sources=["Feed A", "Feed B", "Feed C"],
+    )
+
+    assert "## KOL 共識雷達" in digest
+    assert "今日共識題材：AI 伺服器（2 集 / 2 source；偏多 1 / 偏空 1）" in digest
+    assert "主要分歧：AI 伺服器（2 集 / 2 source；偏多 1 / 偏空 1）" in digest
+    assert "單集但值得追蹤：重電（1 集 / 1 source；中性 1）" in digest
+    assert "宏觀關鍵字：" in digest
+    assert "降息" in digest
+    assert "美元" in digest
+    assert "狀態：成功分析 3 集，失敗需確認 0 項，預估成本 $0.123456" in digest
+    assert "## 已檢查 Podcast Sources" in digest
+
+
+def test_build_daily_digest_includes_empty_partial_failure_and_warnings(monkeypatch):
+    monkeypatch.setenv("EPISODE_WARNING_COUNT", "0")
+    monkeypatch.setenv("COST_WARNING_USD", "0.01")
+    episode = sample_episode("Feed A", "AI Bull", "guid-1", "2026-06-17")
+
+    digest = pd.build_daily_digest(
+        object(),
+        episode.pub_dt.date(),
+        [(episode, radar_summary("AI 伺服器", "偏多", "台積電"))],
+        cost_tracker=FakeCostTracker(0.02),
+        checked_sources=["Feed A", "Feed B"],
+        no_new_sources=["Feed B"],
+        processing_errors=[pd.ProcessingError("Feed C", "", "rss", "RSS exploded")],
+    )
+
+    assert "## 警示" in digest
+    assert "今日處理集數 1 超過警示門檻 0" in digest
+    assert "今日預估成本 $0.020000 超過警示門檻 $0.010000" in digest
+    assert "## 無新集數\n\n- Feed B" in digest
+    assert "## 失敗需人工確認\n\n- Feed C - (no episode) [rss]: RSS exploded" in digest
+
+
+def test_build_daily_digest_empty_day_lists_checked_sources():
+    digest = pd.build_daily_digest(
+        object(),
+        datetime.fromisoformat("2026-06-17T08:00:00+08:00").date(),
+        [],
+        checked_sources=["Feed A", "Feed B"],
+        no_new_sources=["Feed A", "Feed B"],
+    )
+
+    assert "成功分析 0 集" in digest
+    assert "今天沒有成功產生新的 Episode Analysis。" in digest
+    assert "## 無新集數\n\n- Feed A\n- Feed B" in digest
+    assert "## 已檢查 Podcast Sources\n\n- Feed A\n- Feed B" in digest
+
+
 def test_summarize_episode_prompt_uses_investment_note_framework(monkeypatch):
     captured = {}
 
@@ -231,7 +316,7 @@ def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_o
     monkeypatch.setattr(
         pd,
         "build_daily_digest",
-        lambda client, target, episode_summaries, cost_tracker=None: (
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: (
             f"# Digest {target.isoformat()}\n\n連結：{episode_summaries[0][0].link}\n\n{episode_summaries[0][1]}"
         ),
     )
@@ -247,6 +332,55 @@ def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_o
     assert cost["episodes_pending"] == 2
     assert cost["episodes_summarized"] == 2
     assert Path(cost["log_path"]).exists()
+
+
+def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_state(
+    isolated_paths, fake_openai, monkeypatch, capsys
+):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    sent = {"called": False}
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: radar_summary("AI 伺服器", "偏多", "台積電"))
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: sent.update(called=True))
+
+    result = pd.run_daily_digest(sample_args(dry_run=True, send_email=True), sample_config(), ZoneInfo("Asia/Taipei"))
+
+    out = capsys.readouterr().out
+    assert result == 0
+    assert "--- DRY RUN EMAIL PREVIEW ---" in out
+    assert "Recipient: reader@example.test" in out
+    assert "Subject: [Podcast] KOL 共識雷達 2026-06-17" in out
+    assert "Body:" in out
+    assert "## KOL 共識雷達" in out
+    assert sent["called"] is False
+    assert not pd.STATE_PATH.exists()
+
+
+def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_paths, monkeypatch):
+    config = sample_config()
+    sent = {}
+
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [])
+
+    def send_email(config, subject, body):
+        sent["subject"] = subject
+        sent["body"] = body
+
+    monkeypatch.setattr(pd, "send_email", send_email)
+
+    result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert sent["subject"] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert "## KOL 共識雷達" in sent["body"]
+    assert "成功分析 0 集" in sent["body"]
+    assert "## 無新集數" in sent["body"]
+    assert "- Good Feed" in sent["body"]
+    assert "- Bad Feed" in sent["body"]
+    assert not pd.STATE_PATH.exists()
 
 
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
@@ -269,7 +403,7 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
             "    * [台積電]：CoWoS demand\n"
         ),
     )
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
 
     result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
 
@@ -307,7 +441,7 @@ def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
 
     result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
 
@@ -324,7 +458,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
 
     def send_email(config, subject, body):
         sent["subject"] = subject
@@ -335,7 +469,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] 2026-06-17"
+    assert sent["subject"] == "[Podcast] KOL 共識雷達 2026-06-17"
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
     entry = state["processed"]["Good Feed:guid-1"]
     assert entry["summary_source"] == "transcript"
@@ -352,7 +486,7 @@ def test_send_email_failure_prevents_state_update(isolated_paths, fake_openai, m
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: (_ for _ in ()).throw(RuntimeError("SMTP exploded")))
 
     with pytest.raises(RuntimeError, match="SMTP exploded"):
@@ -551,7 +685,7 @@ def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fa
     monkeypatch.setattr(pd, "parse_rss", parse_rss)
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsummary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest\n\nsummary")
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), sample_config(), ZoneInfo("Asia/Taipei"))
@@ -578,7 +712,7 @@ def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, 
     monkeypatch.setattr(pd, "split_audio_if_needed", lambda audio_path, max_mb, segment_dir=None: [audio_path])
     monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda audio_path: 60)
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
 
     result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
 
@@ -609,7 +743,7 @@ def test_episode_without_audio_uses_description_only_summary(isolated_paths, fak
     monkeypatch.setattr(
         pd,
         "build_daily_digest",
-        lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1],
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: episode_summaries[0][1],
     )
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
@@ -645,7 +779,7 @@ def test_transcription_failure_falls_back_to_description(isolated_paths, fake_op
     monkeypatch.setattr(
         pd,
         "build_daily_digest",
-        lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1],
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: episode_summaries[0][1],
     )
 
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
@@ -680,7 +814,7 @@ def test_episode_without_transcript_or_description_requires_manual_confirmation(
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [failed, successful])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsummary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest\n\nsummary")
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
@@ -754,7 +888,7 @@ def test_force_reprocess_upgrades_delivered_fallback_to_transcript_summary(
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "fresh transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: f"summary from {transcript}")
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: episode_summaries[0][1])
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: episode_summaries[0][1])
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True, force=True), config, ZoneInfo("Asia/Taipei"))
@@ -785,7 +919,7 @@ def test_episode_failure_does_not_block_other_episode(isolated_paths, fake_opena
         return "successful summary"
 
     monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
-    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None: "# Digest\n\nsuccessful summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest\n\nsuccessful summary")
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
