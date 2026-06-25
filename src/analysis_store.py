@@ -59,6 +59,41 @@ class SynthesisReportRecord:
 
 
 @dataclass
+class DailyDigestRecord:
+    digest_date: str
+    generated_at: datetime
+    digest_markdown: str
+    checked_sources: list[str]
+    no_new_sources: list[str]
+    errors: list[dict]
+    episode_analysis_ids: list[int]
+    output_path: Path | None = None
+    cost_path: Path | None = None
+    cost_metadata: dict | None = None
+    email_subject: str | None = None
+    email_status: str = "not_requested"
+    emailed_at: datetime | None = None
+
+
+@dataclass
+class StoredDailyDigest:
+    id: int
+    digest_date: str
+    generated_at: datetime
+    digest_markdown: str
+    checked_sources: list[str]
+    no_new_sources: list[str]
+    errors: list[dict]
+    episode_analysis_ids: list[int]
+    output_path: Path | None
+    cost_path: Path | None
+    cost_metadata: dict
+    email_subject: str | None
+    email_status: str
+    emailed_at: datetime | None
+
+
+@dataclass
 class StoredSynthesisReport:
     id: int
     report_type: str
@@ -166,6 +201,35 @@ class EpisodeAnalysisStore:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS daily_digests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    digest_date TEXT NOT NULL UNIQUE,
+                    generated_at TEXT NOT NULL,
+                    digest_markdown TEXT NOT NULL,
+                    checked_sources_json TEXT NOT NULL DEFAULT '[]',
+                    no_new_sources_json TEXT NOT NULL DEFAULT '[]',
+                    errors_json TEXT NOT NULL DEFAULT '[]',
+                    output_path TEXT,
+                    cost_path TEXT,
+                    cost_metadata_json TEXT NOT NULL DEFAULT '{}',
+                    email_subject TEXT,
+                    email_status TEXT NOT NULL,
+                    emailed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS daily_digest_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    daily_digest_id INTEGER NOT NULL,
+                    episode_analysis_id INTEGER NOT NULL,
+                    position INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(daily_digest_id, episode_analysis_id),
+                    FOREIGN KEY (daily_digest_id) REFERENCES daily_digests(id) ON DELETE CASCADE,
+                    FOREIGN KEY (episode_analysis_id) REFERENCES episode_analyses(id)
+                );
+
                 CREATE TABLE IF NOT EXISTS topic_mentions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     report_id INTEGER NOT NULL,
@@ -215,7 +279,7 @@ class EpisodeAnalysisStore:
                 """
             )
 
-    def save_episode_analysis(self, record: EpisodeAnalysisRecord) -> None:
+    def save_episode_analysis(self, record: EpisodeAnalysisRecord) -> int:
         self.initialize()
         now = datetime.now(record.analysis_created_at.tzinfo).isoformat()
         episode = record.episode
@@ -290,6 +354,16 @@ class EpisodeAnalysisStore:
                     now,
                 ),
             )
+            row = connection.execute(
+                """
+                SELECT id FROM episode_analyses
+                WHERE episode_key = ? AND analysis_created_at = ?
+                """,
+                (episode.key, record.analysis_created_at.isoformat()),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("Episode analysis was not saved.")
+            return int(row[0])
 
     def list_episode_analyses(
         self,
@@ -338,6 +412,138 @@ class EpisodeAnalysisStore:
             )
             for row in rows
         ]
+
+    def save_daily_digest(self, record: DailyDigestRecord) -> int:
+        self.initialize()
+        now = datetime.now(record.generated_at.tzinfo).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO daily_digests (
+                    digest_date, generated_at, digest_markdown,
+                    checked_sources_json, no_new_sources_json, errors_json,
+                    output_path, cost_path, cost_metadata_json,
+                    email_subject, email_status, emailed_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(digest_date) DO UPDATE SET
+                    generated_at = excluded.generated_at,
+                    digest_markdown = excluded.digest_markdown,
+                    checked_sources_json = excluded.checked_sources_json,
+                    no_new_sources_json = excluded.no_new_sources_json,
+                    errors_json = excluded.errors_json,
+                    output_path = excluded.output_path,
+                    cost_path = excluded.cost_path,
+                    cost_metadata_json = excluded.cost_metadata_json,
+                    email_subject = excluded.email_subject,
+                    email_status = excluded.email_status,
+                    emailed_at = excluded.emailed_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record.digest_date,
+                    record.generated_at.isoformat(),
+                    record.digest_markdown,
+                    json.dumps(record.checked_sources, ensure_ascii=False),
+                    json.dumps(record.no_new_sources, ensure_ascii=False),
+                    json.dumps(record.errors, ensure_ascii=False),
+                    str(record.output_path) if record.output_path else None,
+                    str(record.cost_path) if record.cost_path else None,
+                    json.dumps(record.cost_metadata or {}, ensure_ascii=False),
+                    record.email_subject,
+                    record.email_status,
+                    record.emailed_at.isoformat() if record.emailed_at else None,
+                    now,
+                    now,
+                ),
+            )
+            digest_row = connection.execute(
+                "SELECT id FROM daily_digests WHERE digest_date = ?",
+                (record.digest_date,),
+            ).fetchone()
+            if digest_row is None:
+                raise RuntimeError("Daily digest was not saved.")
+            digest_id = int(digest_row[0])
+            connection.execute("DELETE FROM daily_digest_items WHERE daily_digest_id = ?", (digest_id,))
+            for position, analysis_id in enumerate(record.episode_analysis_ids, start=1):
+                connection.execute(
+                    """
+                    INSERT INTO daily_digest_items (
+                        daily_digest_id, episode_analysis_id, position, created_at
+                    )
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (digest_id, analysis_id, position, now),
+                )
+            return digest_id
+
+    def update_daily_digest_email_status(
+        self,
+        *,
+        digest_date: str,
+        email_status: str,
+        emailed_at: datetime | None = None,
+    ) -> None:
+        self.initialize()
+        now = datetime.now(emailed_at.tzinfo if emailed_at else None).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE daily_digests
+                SET email_status = ?, emailed_at = ?, updated_at = ?
+                WHERE digest_date = ?
+                """,
+                (
+                    email_status,
+                    emailed_at.isoformat() if emailed_at else None,
+                    now,
+                    digest_date,
+                ),
+            )
+
+    def get_daily_digest(self, digest_date: str) -> StoredDailyDigest | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    id, digest_date, generated_at, digest_markdown,
+                    checked_sources_json, no_new_sources_json, errors_json,
+                    output_path, cost_path, cost_metadata_json,
+                    email_subject, email_status, emailed_at
+                FROM daily_digests
+                WHERE digest_date = ?
+                """,
+                (digest_date,),
+            ).fetchone()
+            if row is None:
+                return None
+            item_rows = connection.execute(
+                """
+                SELECT episode_analysis_id
+                FROM daily_digest_items
+                WHERE daily_digest_id = ?
+                ORDER BY position, id
+                """,
+                (row[0],),
+            ).fetchall()
+
+        return StoredDailyDigest(
+            id=row[0],
+            digest_date=row[1],
+            generated_at=datetime.fromisoformat(row[2]),
+            digest_markdown=row[3],
+            checked_sources=json.loads(row[4] or "[]"),
+            no_new_sources=json.loads(row[5] or "[]"),
+            errors=json.loads(row[6] or "[]"),
+            episode_analysis_ids=[item_row[0] for item_row in item_rows],
+            output_path=Path(row[7]) if row[7] else None,
+            cost_path=Path(row[8]) if row[8] else None,
+            cost_metadata=json.loads(row[9] or "{}"),
+            email_subject=row[10],
+            email_status=row[11],
+            emailed_at=datetime.fromisoformat(row[12]) if row[12] else None,
+        )
 
     def save_synthesis_report(self, record: SynthesisReportRecord) -> int:
         self.initialize()

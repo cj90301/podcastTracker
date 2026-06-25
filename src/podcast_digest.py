@@ -21,7 +21,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from analysis_backfill import backfill_episode_analyses
-from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
+from analysis_store import DailyDigestRecord, EpisodeAnalysisRecord, EpisodeAnalysisStore
 from episode_signals import STANCE_BEARISH, STANCE_BULLISH, STANCE_NEUTRAL, build_episode_radar_metadata
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
@@ -1582,32 +1582,32 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             digest += "\n\n## 失敗需人工確認\n" + "\n".join(f"- {error.format()}" for error in processing_errors)
 
         output_path.write_text(digest, encoding="utf-8")
-        save_json(
-            cost_path,
+        error_records = [
             {
-                "target_date": target.isoformat(),
-                "episodes_found": len(episodes),
-                "episodes_pending": len(pending),
-                "episodes_summarized": len(episode_summaries),
-                "errors": [
-                    {
-                        "source": error.source,
-                        "episode": error.episode,
-                        "stage": error.stage,
-                        "reason": error.reason,
-                    }
-                    for error in processing_errors
-                ],
-                "log_path": str(run_logger.path),
-                "costs": cost_tracker.summary(),
-            },
-        )
+                "source": error.source,
+                "episode": error.episode,
+                "stage": error.stage,
+                "reason": error.reason,
+            }
+            for error in processing_errors
+        ]
+        cost_payload = {
+            "target_date": target.isoformat(),
+            "episodes_found": len(episodes),
+            "episodes_pending": len(pending),
+            "episodes_summarized": len(episode_summaries),
+            "errors": error_records,
+            "log_path": str(run_logger.path),
+            "costs": cost_tracker.summary(),
+        }
+        save_json(cost_path, cost_payload)
         run_logger.log("cost", "cost report written", path=cost_path)
 
+        episode_analysis_ids: list[int] = []
         if pending_analysis_records:
             store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             for record in pending_analysis_records:
-                store.save_episode_analysis(
+                analysis_id = store.save_episode_analysis(
                     EpisodeAnalysisRecord(
                         episode=record.episode,
                         analysis_text=record.analysis_text,
@@ -1621,9 +1621,34 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                         metadata=record.metadata,
                     )
                 )
+                episode_analysis_ids.append(analysis_id)
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
         subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} KOL 共識雷達 {target.isoformat()}"
+        if not args.dry_run:
+            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            store.save_daily_digest(
+                DailyDigestRecord(
+                    digest_date=target.isoformat(),
+                    generated_at=datetime.now(tz),
+                    digest_markdown=digest,
+                    checked_sources=checked_sources,
+                    no_new_sources=no_new_sources,
+                    errors=error_records,
+                    episode_analysis_ids=episode_analysis_ids,
+                    output_path=output_path,
+                    cost_path=cost_path,
+                    cost_metadata=cost_payload,
+                    email_subject=subject,
+                    email_status="pending_email" if args.send_email else "not_requested",
+                )
+            )
+            run_logger.log(
+                "analysis_store",
+                "daily digest persisted",
+                digest_date=target.isoformat(),
+                episode_analysis_count=len(episode_analysis_ids),
+            )
         if args.dry_run:
             print("\n--- DRY RUN DIGEST ---\n")
             print(textwrap.shorten(digest.replace("\n", " "), width=2000, placeholder=" ..."))
@@ -1641,15 +1666,28 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         if args.send_email:
             run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
-            send_email(config, subject, digest)
+            try:
+                send_email(config, subject, digest)
+            except Exception:
+                EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+                    digest_date=target.isoformat(),
+                    email_status="failed",
+                )
+                raise
             print(f"Email sent to {config['email']['recipient']}")
-            emailed_at = datetime.now(tz).isoformat()
+            emailed_at_dt = datetime.now(tz)
+            emailed_at = emailed_at_dt.isoformat()
             for episode_key, state_record in pending_state_records:
                 state_record["emailed_at"] = emailed_at
                 state_record["delivery_status"] = "delivered"
                 processed[episode_key] = state_record
             if pending_state_records:
                 save_json(STATE_PATH, state)
+            EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+                digest_date=target.isoformat(),
+                email_status="delivered",
+                emailed_at=emailed_at_dt,
+            )
 
         print(f"Digest written to {output_path}")
         print(f"Cost report written to {cost_path}")

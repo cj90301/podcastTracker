@@ -356,6 +356,7 @@ def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_stat
     assert "## KOL 共識雷達" in out
     assert sent["called"] is False
     assert not pd.STATE_PATH.exists()
+    assert not pd.ANALYSIS_DB_PATH.exists()
 
 
 def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_paths, monkeypatch):
@@ -381,6 +382,21 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert "- Good Feed" in sent["body"]
     assert "- Bad Feed" in sent["body"]
     assert not pd.STATE_PATH.exists()
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        digest_row = connection.execute(
+            """
+            SELECT digest_date, checked_sources_json, no_new_sources_json,
+                   email_subject, email_status
+            FROM daily_digests
+            """
+        ).fetchone()
+        item_count = connection.execute("SELECT COUNT(*) FROM daily_digest_items").fetchone()[0]
+    assert digest_row[0] == "2026-06-17"
+    assert json.loads(digest_row[1]) == ["Good Feed", "Bad Feed"]
+    assert json.loads(digest_row[2]) == ["Good Feed", "Bad Feed"]
+    assert digest_row[3] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert digest_row[4] == "delivered"
+    assert item_count == 0
 
 
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
@@ -418,6 +434,22 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
             FROM episode_analyses
             """
         ).fetchone()
+        digest_row = connection.execute(
+            """
+            SELECT digest_date, digest_markdown, checked_sources_json, no_new_sources_json,
+                   errors_json, output_path, cost_path, cost_metadata_json,
+                   email_subject, email_status
+            FROM daily_digests
+            """
+        ).fetchone()
+        digest_item_rows = connection.execute(
+            """
+            SELECT ddi.episode_analysis_id
+            FROM daily_digest_items ddi
+            JOIN episode_analyses ea ON ea.id = ddi.episode_analysis_id
+            ORDER BY ddi.position
+            """
+        ).fetchall()
 
     assert episode_row == ("Good Feed:guid-1", "Good Feed", "Episode 1")
     assert analysis_row[0] == "Good Feed:guid-1"
@@ -431,6 +463,18 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
     assert signals["companies"][0]["name"] == "台積電"
     assert signals["industries"] == ["半導體"]
     assert "降息" in signals["macro_keywords"]
+
+    assert digest_row[0] == "2026-06-17"
+    assert digest_row[1] == "# Digest"
+    assert json.loads(digest_row[2]) == ["Good Feed"]
+    assert json.loads(digest_row[3]) == []
+    assert json.loads(digest_row[4]) == []
+    assert digest_row[5].endswith("2026-06-17.txt")
+    assert digest_row[6].endswith("2026-06-17.json")
+    assert json.loads(digest_row[7])["episodes_summarized"] == 1
+    assert digest_row[8] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert digest_row[9] == "not_requested"
+    assert len(digest_item_rows) == 1
 
 
 def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai, monkeypatch):
