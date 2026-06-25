@@ -1,371 +1,208 @@
 # Project Status
 
-更新日期：2026-06-22
+最後更新：2026-06-25
 
-## 目前階段
+## 目前主線
 
-目前專案主成功標準已定義為：**每天自動寄出 Podcast 財經摘要 email**。新增產品目標為：**每週一、四早上 08:00 產生期間綜整報告，並用本機網站隨時查看分析與綜整結果**。NotebookLM 精簡稿與 HTML email 美化列為 nice-to-have，不阻塞每日寄信主線。
+專案主成功標準已重新定義為：**財經 KOL 共識雷達**。
 
-目前處於 **Stage 1.8: Reliability Gate** 與 **Stage 2: 每日 Email 交付主線** 的交界；同時已完成 **Stage 3.5: 週一/週四綜整與本機網站** 的 PRD、domain language、ADR、prompt 與 GitHub issue 拆分。
+目標是定期取得追蹤的財經 podcast 內容後，讓使用者可以：
+
+1. 每天收到「KOL 共識雷達」與每集節目完整分析內容。
+2. 每週一、四收到期間內節目的「題材熱度與共識週報」。
+3. 在本機網站依題材、公司、節目瀏覽，並查看所有產生過的 Daily Digest、Episode Analysis 與 Synthesis Report。
+4. 分析內容時抽取題材、公司、產業、宏觀關鍵字，並判斷每個題材在該集的語氣：偏多 / 偏空 / 中性。
+
+NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共識雷達主線。
+
+目前狀態：**Stage 2 每日 KOL 共識雷達 Email 已完成主要功能，Stage 3.5 本機 SQLite / Web Viewer 已前進到 Daily Digest 可查詢；下一步應優先補單集 runtime persistence 與 single-episode artifact backfill。**
 
 ## 最新進度摘要
 
-- 已建立 `PRD_WEEKLY_SYNTHESIS_AND_LOCAL_WEB.md`，定義週一/週四綜整、本機 SQLite、本機網站、empty/failed report 與 email metadata 規則。
-- 已建立 `CONTEXT.md`，統一 Episode Analysis、Daily Digest、Synthesis Report、Source Reference、Cross-Source Signal 等專案語言。
-- 已建立 ADR：
-  - `docs/adr/0001-sqlite-for-local-analysis-store.md`
-  - `docs/adr/0002-local-first-read-only-web-viewer.md`
-- 已新增 YAML prompt 設定：
-  - `config/analysis_prompts.yaml`
-  - `config/analysis_prompts.yaml.example`
-- 已保留 legacy properties prompt 支援，程式現在預設優先讀 YAML，並可 fallback 到 properties。
-- 已建立週一/週四綜整實作 issues：GitHub #36 到 #42。
-- 最新測試結果：`33 passed`。
+- 已拉取最新 `master`，並建立 `codex/update-target` 更新 roadmap/status/agent setup。
+- #45 已完成 baseline verification，測試基準健康。
+- #46 已完成 structured Episode Analysis extraction，會抽取 `kol_radar_signals`：題材、公司、產業、宏觀關鍵字與語氣。
+- #47 已完成每日 KOL 共識雷達 email，包含空日寄送、dry-run preview、成功/無新集數/失敗區塊與成本/集數警示。
+- #51 已完成 Daily Digest SQLite persistence。
+- #52 已完成 Local Web Viewer 的 Daily Digest list/detail 頁。
+- 目前完整測試：`69 passed, 1 warning`。
 
-## 階段狀態
+## 已完成的 GitHub Issues
 
-### Stage 0: 文件與環境清理
+- #45 Verify KOL radar baseline after latest master sync
+- #46 Add structured Episode Analysis extraction for KOL radar signals
+- #47 Send daily KOL Consensus Radar email with episode analyses
+- #51 Persist Daily Digest Records to SQLite
+- #52 Show Daily Digests in the Local Web Viewer
 
-- 已完成：README 排程範例改為相對路徑，不再保留舊專案名稱或硬編絕對路徑。
-- 已完成：README 明確以 `.\.venv\Scripts\python.exe` 作為主要執行方式。
-- 已完成：`AGENTS.md` 補充讀寫 Markdown/text 文件需明確使用 UTF-8。
-- 待補強：建立 smoke test 指令清單。
+## 已建立但尚未完成的 GitHub Issues
+
+- #48 Generate Monday and Thursday Topic Heat and Consensus Reports
+- #49 Expose KOL radar browsing in the local web viewer
+- #50 Validate scheduled delivery for daily radar and Monday Thursday reports
+- #53 Persist Single-Episode Analyses at Runtime
+- #54 Backfill Single-Episode Analysis Artifacts Into SQLite
+
+## Stage 狀態
 
 ### Stage 1: 單集與每日 Digest 穩定產出
 
-- 已完成：使用 RSS 取得 Gooaye 股癌最新節目資訊。
-- 已完成：下載、壓縮、切段、轉錄與中文摘要。
-- 已完成：每日流程逐集執行分析，每集產生各自摘要；每日 digest 只組裝結果，不做跨集二次整合。
-- 已完成：輸出 UTF-8 TXT 分析結果。
-- 已完成：`--source-name` 搭配 `--latest-only`。
-- 已完成：單集與每日流程輸出成本 JSON。
-- 已完成：每日 digest 保留每集 episode link；無 link 時明確標示。
-- 已完成：`--dry-run` 不更新 `data/state.json` 的測試覆蓋。
-- 已完成：prompt 設定改為優先讀 `config/analysis_prompts.yaml`，並保留 legacy properties fallback。
+已完成：
+
+- 每日流程逐集執行分析，每集產生各自摘要。
+- Daily Digest 只組裝結果，不把多集摘要送入第二次模型整合。
+- Daily Digest 保留 episode link；無 link 時明確標示。
+- 輸出 UTF-8 TXT、cost JSON、run log。
+- `--dry-run` 不更新 `data/state.json`。
+- YAML prompt 設定已成為主要 prompt source，保留 legacy properties fallback。
+- 每日流程會把 Episode Analysis 寫入 SQLite，並保存 `metadata_json.kol_radar_signals`。
+
+仍不足：
+
+- `--latest-only` 單集分析目前尚未在 runtime 寫入 SQLite，已建立 #53。
+- 歷史 single-episode artifact 尚未能自動 backfill 到 SQLite，已建立 #54。
 
 ### Stage 1.8: Reliability Gate
 
-- 已完成：run log 基礎設施與多處流程 log。
-- 已完成：config validation 測試，錯誤訊息可指出設定缺口。
-- 已完成：description-only 與 description-fallback 摘要路徑。
-- 已完成：state delivery metadata 基礎欄位，例如 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
-- 已完成：email 失敗時不更新 state 的測試覆蓋。
-- 待補強：`--dry-run --send-email` 完整預覽 recipient、subject、body，且不連 SMTP、不寫 state。
-
-### Stage 2: 每日 Email 交付主線
-
-- 已存在：寄信功能與 Gmail SMTP 設定欄位。
-- 已完成：每日 digest 以純文字 Markdown 保存並可寄出。
-- 已完成：部分 RSS 或 episode 失敗時仍保留成功摘要，並列出錯誤。
-- 待執行：沒有新集數也寄 email，列出所有追蹤頻道。
-- 待執行：每日 email 模板收斂為正式狀態報告，明確分為成功摘要、無新集數、失敗需人工確認。
-- 待執行：成本/集數警示門檻。
-
-### Stage 3: Windows 排程與 7 天驗收
-
-- 已存在：Windows 排程註冊腳本 `scripts/Register-PodcastDigestTask.ps1`。
-- 待驗證：排程可在本機每天穩定執行。
-- 待驗證：連續 7 天每日收到 email。
-
-### Stage 3.5: 週一/週四綜整與本機網站
-
-- 已決策：每日 digest 不被取代，仍作為逐集分析與資料收集管線。
-- 已決策：週一/週四綜整以每日逐集分析後產生的內容為資料來源。
-- 已決策：週一 08:00 報告涵蓋上週四 00:00 到週日 23:59；週四 08:00 報告涵蓋本週一 00:00 到週三 23:59，時區為 `Asia/Taipei`。
-- 已決策：報告期間以分析結果產生時間為準，不以 episode 發布日為準。
-- 已決策：第一版使用本機 SQLite 與本機網站，之後保留對外部署路徑。
-- 已完成：PRD、CONTEXT glossary 與 ADR。
-- 已完成：週一/週四綜整 prompt 已加入 YAML prompt 設定。
-- 已完成：GitHub issue #36 到 #42 已建立，並標記 `ready-for-agent`。
-- 待執行：新增 SQLite schema，保存 episode、逐集分析、綜整報告、題材與公司來源。
-- 待執行：新增週一/週四綜整流程與 email 精簡版。
-- 待執行：新增 FastAPI + Jinja/HTMX 本機網站。
+已完成：
 
-### Stage 4: 擴頻道與 Prompt/Model 評測
+- run log。
+- config validation。
+- RSS/source/episode failure handling。
+- description-only 與 description-fallback。
+- state delivery metadata：`summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
+- email 失敗不更新 state。
+- `--dry-run --send-email` 可預覽 recipient、subject、body，且不送 SMTP、不改 state。
 
-- 已開始：分析 prompt 已調整為更保守的市場筆記格式。
-- 已完成：prompt 從 properties 遷移到 YAML，較適合維護多行 prompt。
-- 待執行：擴充到 5 到 10 個頻道。
-- 待執行：prompt version 與 model 成本/品質評測。
+仍待驗證：
 
-### Stage 5: Nice-to-Have
+- 實際環境連續 7 天每日寄送。
 
-- NotebookLM：已完成一次手動驗證，待整合為可選 CLI。
-- HTML email：尚未開始。
-- 音檔清理：決策為先記錄手動命令，不預設自動排程。
+### Stage 2: 每日 KOL 共識雷達 Email
 
-## 目前已驗證產物
+已完成：
 
-- `data/audio/gooaye-ep670.mp3`: 原始音檔，約 49.84 MB。
-- `data/audio_compressed/gooaye-ep670-mono-48k.mp3`: 壓縮音檔，約 17.89 MB。
-- `data/transcripts/gooaye-ep670-transcript.txt`: OpenAI 轉錄稿。
-- `data/digests/gooaye-ep670-analysis.txt`: 中文分析結果。
-- `data/notebooklm/gooaye-ep670-clean-transcript.txt`: NotebookLM 精簡稿。
+- Daily Digest / email 開頭提供 `## KOL 共識雷達`。
+- Radar 包含今日共識題材、主要分歧、單集但值得追蹤、宏觀關鍵字與狀態摘要。
+- Email 分成成功摘要、無新集數、失敗需人工確認、已檢查 Podcast Sources。
+- 空日 `--send-email` 也會寄出，不需 OpenAI。
+- `--dry-run --send-email` 只顯示預覽，不送 SMTP、不改 state、不寫 SQLite。
+- 支援 `COST_WARNING_USD` 與 `EPISODE_WARNING_COUNT`。
 
-## 已具備功能
+仍待驗證：
 
-- 讀取 Podcast RSS。
-- 解析 episode 標題、發布時間、連結、音檔 URL。
-- 下載、壓縮與切段 Podcast 音檔。
-- 尋找 ffmpeg，支援 `.env`、portable ffmpeg、系統 PATH、`imageio-ffmpeg`。
-- 使用 OpenAI 逐集進行音訊轉錄與繁體中文財經摘要。
-- 輸出 UTF-8 TXT。
-- 指定單一 RSS source 並處理最新一集。
-- 輸出成本估算報告到 `data/costs/`。
-- 記錄已處理 episode，避免重複處理。
-- 可選擇寄送 email。
-- 可用 Windows Scheduled Task 自動執行。
-- 可使用 YAML prompt 設定維護逐集分析與週一/週四綜整 prompt。
+- 真實 SMTP / Windows Scheduler 連續運作。
+- 每日 email 的可讀性與資訊密度，需要累積幾天實際內容後微調。
 
-## 已建立 GitHub Issues
+### Stage 3: Windows 排程與 7 天驗證
 
-### 週一/週四綜整與本機網站
+已存在：
 
-- #36 Persist Episode Analyses to SQLite
-- #37 Backfill Existing Episode Analyses Into SQLite
-- #38 Generate Scheduled Synthesis Report Periods
-- #39 Create Synthesis Reports From Episode Analyses
-- #40 Persist Mentions and Source References
-- #41 Build Read-Only Local Web Viewer
-- #42 Send Scheduled Synthesis Email Summary
+- Windows Task Scheduler helper script。
 
-### 建議下一步
+仍待執行：
 
-1. 優先完成 #36，讓每日流程產出的 Episode Analysis 進入 SQLite。
-2. 接著完成 #38 與 #39，打通最小可用的 Scheduled Synthesis Report。
-3. 完成 #40 後再做 #41 local web viewer，避免網站先於資料模型長歪。
-4. #42 可在 #39 後平行處理，先寄出 completed/empty/failed 的精簡報告。
+- 設定正式排程。
+- 連續 7 天驗證每日 email 與 log/state/SQLite 一致。
 
-## 建議 Issue 開立方式
+### Stage 3.5: 週一/週四題材熱度與共識週報、本機網站
 
-建議以「一個 issue 對應一個可驗收成果」來拆。每個 issue 建議包含：
+已完成/已存在：
 
-- Title：動詞開頭，描述具體成果。
-- Labels：`stage-1`、`reliability`、`email`、`automation`、`prompt`、`cost`、`docs` 等。
-- Problem：目前缺口。
-- Scope：這張 issue 要做什麼。
-- Acceptance Criteria：完成判斷標準。
-- Notes：相關檔案、測試方式、風險。
+- SQLite local analysis store。
+- `episodes`、`episode_analyses`、`synthesis_reports`、`topic_mentions`、`company_mentions`、`source_references`。
+- #51 新增 `daily_digests` 與 `daily_digest_items`。
+- Daily run 非 dry-run 時會保存 Daily Digest record，包含 digest markdown、checked sources、no-new sources、errors、artifact paths、cost metadata、email subject/status。
+- Empty-day email 也會保存 Daily Digest record，且 episode items 為 0。
+- Email 成功會把 Daily Digest email status 更新為 `delivered`；失敗會更新為 `failed`。
+- Local Web Viewer 已有：
+  - `/` 最新 synthesis report
+  - `/reports`
+  - `/reports/{report_id}`
+  - `/analyses`
+  - `/episodes/{analysis_id}`
+  - `/companies`
+  - `/companies/{name}`
+  - `/topics`
+  - `/topics/{name}`
+  - `/daily-digests`
+  - `/daily-digests/{id}`
+- Daily Digest detail 頁只顯示 radar/digest 內容與 episode analysis links，不嵌入每集分析全文。
+- Empty-day Daily Digest 可正常顯示。
 
-## 建議開立 Issues
+仍不足：
 
-### Issue 1: 驗證單集與每日 Digest 流程
+- #48 週一/週四題材熱度與共識週報仍待實作/整合到正式交付流程。
+- #49 KOL radar browsing 仍待擴充，尤其是依題材、公司、節目瀏覽所有 radar signals。
+- 網站尚未有 podcast/source 專頁。
+- Daily Digest detail 目前會過濾「成功摘要」與「原始集數連結」段落，之後若 Daily Digest markdown 結構改版，需要同步維護過濾規則。
 
-Labels：`stage-1`, `cli`, `mvp`
+## 目前資料表狀態
 
-Scope：
+SQLite 目前承擔網站查詢、週報輸入與來源追溯：
 
-- 驗證 `--source-name`、`--latest-only`、每日流程與 `--dry-run`。
-- 確認 digest、transcript、compressed audio、cost JSON 都會輸出。
-- 確認每日流程以 episode 為單位逐集呼叫分析，並為每集保留各自摘要區塊。
-- 確認每日 digest 不把多集摘要送入第二次模型整合，避免跨集混淆。
-- 確認每集摘要包含原始 episode link。
+- `episodes`：episode metadata。
+- `episode_analyses`：每集分析全文、analysis time、summary source、prompt/model、artifact paths、transcription error、`metadata_json.kol_radar_signals`。
+- `daily_digests`：每日 digest/radar markdown、checked/no-new sources、errors、artifact paths、cost metadata、email subject/status。
+- `daily_digest_items`：Daily Digest 與 episode analyses 的 linkage。
+- `synthesis_reports`：週一/週四或其他 synthesis report。
+- `topic_mentions`、`company_mentions`：report-level common mentions。
+- `source_references`：mention 回指 episode analysis。
 
-Acceptance Criteria：
+## Mail / Website 目標對照
 
-- [ ] 可用一行指令處理指定頻道最新一集。
-- [ ] 每日流程可輸出 digest TXT 與 cost JSON。
-- [ ] `--dry-run` 不更新 `data/state.json`。
-- [ ] 同日多集處理時，每集摘要各自分段呈現，不被合併改寫。
-- [ ] 每集摘要包含原始 link 或標示未提供。
+### Mail
 
-### Issue 2: 驗證並文件化成本估算
+- 每日 `(1) Daily Digest / KOL 共識雷達`：已完成主要功能。
+- 每日 `(2) 每集節目完整分析內容`：每日 digest/email 已包含；單集 runtime persistence 尚待 #53。
+- 每週一、四 `synthesis_reports`：資料結構與部分生成流程存在，正式交付仍待 #48/#50。
 
-Labels：`stage-1`, `cost`
+### Website
 
-Scope：
+- 每集分析內容：已存在 `/analyses` 與 `/episodes/{analysis_id}`。
+- 每日 digest：已存在 `/daily-digests` 與 `/daily-digests/{id}`，detail 只附 episode links，不展開完整分析。
+- 每個 synthesis report：已存在 `/reports` 與 `/reports/{report_id}`。
+- 題材/公司瀏覽：已有 report mention 層級；尚待 #49 擴充到 KOL radar signal 層級。
+- 節目/source 瀏覽：尚未完成。
 
-- 驗證 cost JSON 欄位合理性。
-- README 說明成本估算僅供參考，實際帳單以 OpenAI usage dashboard 為準。
-- email 未來只顯示總成本與每集小計，細節留在 JSON。
+## Backfill 狀態
 
-Acceptance Criteria：
+目前有三種概念：
 
-- [ ] 成本紀錄寫入 JSON。
-- [ ] 至少包含 transcription cost 與 summary cost。
-- [ ] 有 cost JSON schema 或 smoke check。
+1. Daily Artifact Backfill：已存在，從 `data/state.json` 與 `data/digests/YYYY-MM-DD.txt` 匯入 Episode Analysis。
+2. Single-Episode Artifact Backfill：尚未實作，已建立 #54。
+3. Runtime Persist：每日流程已完成；`--latest-only` 尚待 #53。
 
-### Issue 3: 建立 Reliability Gate
+Single Episode Backfill 與 Daily Digest Backfill 差異：
 
-Labels：`reliability`, `logging`, `config`
+- Daily Digest Backfill 的資料來源是 `data/state.json` + `data/digests/YYYY-MM-DD.txt`，適合每日流程產物。
+- Single Episode Backfill 的資料來源應是 `data/costs/{episode-slug}-cost.json` + `data/digests/{episode-slug}-analysis.txt` + optional transcript，適合歷史 `--latest-only` 產物。
 
-Scope：
+## 建議下一步
 
-- 建立 `data/logs/`。
-- 加入 config validation。
-- 部分 RSS 或 episode 失敗不中斷整批流程。
-- 實作 description fallback 與失敗人工確認區。
+優先順序：
 
-Acceptance Criteria：
+1. 實作 #53：讓 `--latest-only` 單集分析在 runtime 寫入 SQLite。
+2. 實作 #54：把既有 single-episode analysis artifacts backfill 到 SQLite。
+3. 回頭檢查 #48：週一/週四 synthesis report 是否已符合「題材熱度與共識週報」格式。
+4. 實作/擴充 #49：網站依題材、公司、節目瀏覽 KOL radar signals。
+5. 執行 #50：正式排程與連續交付驗證。
 
-- [ ] 每次執行都有 log file。
-- [ ] 單一 source/episode 失敗不影響其他項目。
-- [ ] config 格式錯誤時有清楚錯誤訊息。
-- [ ] 轉錄失敗時可 fallback 到 RSS description。
-- [ ] 完全失敗的 episode 不寫 state。
+## 驗證基準
 
-### Issue 4: 強化 State 與 Delivery Metadata
+最近一次完整測試：
 
-Labels：`reliability`, `state`, `email`
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
 
-Scope：
+結果：
 
-- state entry 記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
-- email 成功寄出後才更新 state。
-- `--force` 可將 `description_fallback` 升級成 `transcript` 摘要並重新寄出。
+```text
+69 passed, 1 warning
+```
 
-Acceptance Criteria：
+已知 warning：
 
-- [ ] email 失敗時不更新 state。
-- [ ] fallback 摘要成功寄出後可寫 state。
-- [ ] `--force` 可重新處理已寄出的 episode。
-
-### Issue 5: 建立每日 Email Markdown 報告
-
-Labels：`stage-2`, `email`
-
-Scope：
-
-- email 使用純文字 Markdown，不附檔。
-- 開頭 5 行內總覽。
-- 內容分為成功摘要、無新集數、失敗需人工確認。
-- 成功摘要區依 episode 分段呈現，直接使用每集已產生的摘要內容。
-- 不在 email 產生階段對多集摘要再做模型整合。
-- 沒有新集數也寄 email，列出所有追蹤頻道。
-- 部分失敗也寄 email。
-
-Acceptance Criteria：
-
-- [ ] 每日 email 必定寄出，除非 SMTP 本身失敗。
-- [ ] 空摘要 email 列出所有已檢查頻道。
-- [ ] 部分失敗 email 包含成功、無新集、失敗三區。
-- [ ] 成功摘要區保留每集標題、原始 link 與該集摘要，不混入其他集內容。
-- [ ] `--dry-run --send-email` 只模擬 recipient、subject、body。
-
-### Issue 6: 加入成本與集數警示門檻
-
-Labels：`stage-2`, `cost`, `email`
-
-Scope：
-
-- 不限制每日 episode 數量。
-- 新增 `COST_WARNING_USD`、`EPISODE_WARNING_COUNT` 或等效設定。
-- 超過門檻時照常處理，但 email 總覽標示警示。
-
-Acceptance Criteria：
-
-- [ ] 成本偏高時 email 顯示警示。
-- [ ] 集數偏多時 email 顯示警示。
-- [ ] 不因超過門檻而跳過處理。
-
-### Issue 7: 驗證 Windows 排程與 7 天交付
-
-Labels：`stage-3`, `automation`, `windows`
-
-Scope：
-
-- 使用 `scripts/Register-PodcastDigestTask.ps1` 註冊排程。
-- 確認 working directory、Python path、`.env` 正確。
-- 連續 7 天驗證每日 email。
-
-Acceptance Criteria：
-
-- [ ] Windows Task Scheduler 中成功建立任務。
-- [ ] 連續 7 天每日收到 email。
-- [ ] 每天執行結果有 log 可查。
-- [ ] 7 天內無 SMTP 失敗、排程未啟動、state 誤更新或漏信。
-
-### Issue 7.5: 建立週一/週四綜整與本機網站
-
-Labels：`stage-3.5`, `synthesis`, `web`, `database`
-
-Scope：
-
-- 新增 SQLite schema，讓每日逐集分析結果可被查詢與追溯。
-- 新增 backfill/import 指令，匯入既有分析 artifact。
-- 新增週一/週四期間計算與綜整報告產生流程。
-- 綜整報告列出共同題材、共同公司，以及來源節目與集數。
-- 新增本機網站查看最新綜整、歷史綜整、逐集分析、公司與題材頁。
-- 週一/週四 email 寄出精簡版，網站保存完整可追溯版。
-
-Acceptance Criteria：
-
-- [ ] 每日逐集分析完成後寫入 SQLite，並保留原本 TXT/JSON artifact。
-- [ ] 週一/週四報告期間符合 PRD 規則，且以分析產生時間為準。
-- [ ] 共同題材與共同公司至少需有 2 個 episode 來源。
-- [ ] 每個題材與公司都列出來源節目、集數、分析日期與原始 link。
-- [ ] 本機網站可查看最新報告、歷史報告與單集分析全文。
-- [ ] 週一/週四 email 提供 5 分鐘可讀的精簡版。
-
-### Issue 8: 擴充 RSS 頻道設定到 5 到 10 個
-
-Labels：`stage-4`, `config`
-
-Scope：
-
-- 新增 2 到 7 個目標頻道。
-- 為 source 增加 `enabled`、`category`、`priority`。
-- 驗證每個 RSS source 都能解析最新 episode。
-
-Acceptance Criteria：
-
-- [ ] `config/sources.json` 有 5 到 10 個頻道。
-- [ ] 可停用單一頻道。
-- [ ] 所有啟用頻道都能成功解析 RSS。
-
-### Issue 9: 建立 Prompt/Model 評測紀錄
-
-Labels：`stage-4`, `prompt`, `model`, `evaluation`
-
-Scope：
-
-- 建立 prompt version。
-- 比較 2 到 3 組轉錄/分析模型。
-- 記錄品質、速度、成本與推薦設定。
-
-Acceptance Criteria：
-
-- [ ] 每份分析結果可追溯 prompt version。
-- [ ] 至少比較 2 組模型設定。
-- [ ] 文件中有推薦設定與原因。
-
-### Issue 10: 整合 NotebookLM 精簡稿
-
-Labels：`stage-5`, `notebooklm`
-
-Scope：
-
-- 新增 `--write-notebooklm` 或類似參數。
-- 輸出到 `data/notebooklm/`。
-
-Acceptance Criteria：
-
-- [ ] CLI 可選擇輸出 NotebookLM 精簡稿。
-- [ ] 檔名能對應 podcast、episode 與日期。
-- [ ] 內容保留主要脈絡並移除低資訊量片段。
-
-### Issue 11: 記錄音檔清理手動命令
-
-Labels：`stage-5`, `maintenance`
-
-Scope：
-
-- 規劃手動清理命令，不預設加入每日排程。
-- 清理超過 30 天的原始音檔、壓縮音檔與音檔切段。
-- 支援 dry-run 與 confirm。
-
-Acceptance Criteria：
-
-- [ ] README 或 roadmap 記錄清理命令。
-- [ ] dry-run 可列出將刪除檔案。
-- [ ] 實際刪除需明確 confirm。
-
-## 建議優先順序
-
-1. Issue 1 到 2：完成 Stage 1 驗證。
-2. Issue 3 到 4：完成 Reliability Gate。
-3. Issue 5 到 6：完成每日 email 交付主線。
-4. Issue 7：完成 Windows 排程與 7 天驗收。
-5. Issue 7.5：建立週一/週四綜整與本機網站。
-6. Issue 8 到 9：擴頻道與 prompt/model 評測。
-7. Issue 10 到 11：NotebookLM 與維護型 nice-to-have。
+- `tests/test_web_app.py::test_home_page_handles_empty_database`
+- Starlette/httpx TestClient deprecation warning，不影響目前功能。

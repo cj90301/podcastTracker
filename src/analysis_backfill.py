@@ -6,6 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
+from episode_signals import build_episode_radar_metadata
 from podcast_models import Episode
 from storage import load_json
 
@@ -89,6 +90,7 @@ def backfill_record_from_state_entry(
         metadata={
             "backfilled": True,
             "metadata_quality": metadata_quality,
+            "kol_radar_signals": build_episode_radar_metadata(analysis_text),
         },
     )
 

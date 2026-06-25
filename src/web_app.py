@@ -55,6 +55,17 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
     def reports(request: Request):
         return render(request, "reports.html", {"reports": web_queries.list_reports(db_path)})
 
+    @app.get("/daily-digests", response_class=HTMLResponse)
+    def daily_digests(request: Request):
+        return render(request, "daily_digests.html", {"digests": web_queries.list_daily_digests(db_path)})
+
+    @app.get("/daily-digests/{digest_id}", response_class=HTMLResponse)
+    def daily_digest_detail(request: Request, digest_id: int):
+        digest = web_queries.get_daily_digest(db_path, digest_id)
+        if not digest:
+            raise HTTPException(status_code=404, detail="Daily digest not found")
+        return render(request, "daily_digest_detail.html", {"digest": digest})
+
     @app.get("/reports/{report_id}", response_class=HTMLResponse)
     def report_detail(request: Request, report_id: int):
         report = web_queries.get_report(db_path, report_id)

@@ -267,6 +267,8 @@ def save_report_result(
 def format_episode_analyses(analyses: list[StoredEpisodeAnalysis]) -> str:
     sections: list[str] = []
     for analysis in analyses:
+        radar_signals = analysis.metadata.get("kol_radar_signals") or {}
+        signal_lines = format_episode_radar_signals(radar_signals)
         sections.append(
             "\n".join(
                 [
@@ -276,11 +278,51 @@ def format_episode_analyses(analyses: list[StoredEpisodeAnalysis]) -> str:
                     f"Episode Link: {analysis.episode_link or '原始連結未提供'}",
                     f"Analysis Created At: {analysis.analysis_created_at.isoformat()}",
                     "",
+                    "Structured KOL Radar Signals:",
+                    signal_lines,
+                    "",
                     analysis.analysis_text.strip(),
                 ]
             )
         )
     return "\n\n---\n\n".join(sections)
+
+
+def format_episode_radar_signals(signals: dict) -> str:
+    if not signals:
+        return "- unavailable"
+
+    lines: list[str] = []
+    topics = signals.get("topics") or []
+    if topics:
+        lines.append("- Topics:")
+        for topic in topics:
+            companies = ", ".join(topic.get("companies") or []) or "none"
+            industries = ", ".join(topic.get("industries") or []) or "none"
+            macro = ", ".join(topic.get("macro_keywords") or []) or "none"
+            lines.append(
+                "  - "
+                f"{topic.get('name', '')} | stance={topic.get('stance', 'neutral')} "
+                f"({topic.get('stance_label', '中性')}) | companies={companies} | "
+                f"industries={industries} | macro={macro}"
+            )
+            if topic.get("thesis"):
+                lines.append(f"    thesis: {topic['thesis']}")
+            if topic.get("risks"):
+                lines.append(f"    risks: {', '.join(topic['risks'])}")
+    companies = signals.get("companies") or []
+    if companies:
+        lines.append("- Companies:")
+        for company in companies:
+            topic = company.get("topic") or "unknown topic"
+            lines.append(f"  - {company.get('name', '')} | topic={topic}")
+    industries = signals.get("industries") or []
+    if industries:
+        lines.append(f"- Industries: {', '.join(industries)}")
+    macro_keywords = signals.get("macro_keywords") or []
+    if macro_keywords:
+        lines.append(f"- Macro Keywords: {', '.join(macro_keywords)}")
+    return "\n".join(lines) if lines else "- unavailable"
 
 
 def build_report_title(period: SynthesisReportPeriod) -> str:

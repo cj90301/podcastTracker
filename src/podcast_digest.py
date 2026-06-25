@@ -21,7 +21,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from analysis_backfill import backfill_episode_analyses
-from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
+from analysis_store import DailyDigestRecord, EpisodeAnalysisRecord, EpisodeAnalysisStore
+from episode_signals import STANCE_BEARISH, STANCE_BULLISH, STANCE_NEUTRAL, build_episode_radar_metadata
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
@@ -163,6 +164,7 @@ class PendingEpisodeAnalysis:
     summary_source: str
     digest_date: str
     transcription_error: str | None = None
+    metadata: dict | None = None
 
 
 class RunLogger:
@@ -1056,26 +1058,174 @@ def build_daily_digest(
     target: date,
     episode_summaries: list[tuple[Episode, str]],
     cost_tracker: CostTracker | None = None,
+    checked_sources: list[str] | None = None,
+    no_new_sources: list[str] | None = None,
+    processing_errors: list[ProcessingError] | None = None,
 ) -> str:
+    processing_errors = processing_errors or []
+    checked_sources = checked_sources or []
+    no_new_sources = no_new_sources or []
+    sections = [
+        f"# Podcast 財經摘要 - {target.isoformat()}",
+        "",
+        build_kol_radar_section(
+            episode_summaries,
+            cost_tracker=cost_tracker,
+            failure_count=len(processing_errors),
+        ),
+    ]
+
+    warnings = build_daily_warnings(episode_summaries, cost_tracker)
+    if warnings:
+        sections.extend(["", "## 警示", "\n".join(warnings)])
+
+    sections.extend(["", "## 成功摘要"])
     if not episode_summaries:
-        return f"# Podcast 財經摘要 - {target.isoformat()}\n\n今天沒有偵測到新集數。"
+        sections.append("今天沒有成功產生新的 Episode Analysis。")
+    else:
+        for episode, summary in episode_summaries:
+            link = episode.link or "原始連結未提供"
+            sections.append(
+                f"### {episode.source_name} - {episode.title}\n\n"
+                f"發布：{episode.pub_dt.strftime('%Y-%m-%d %H:%M')}\n"
+                f"原始連結：{link}\n\n"
+                f"{summary.strip()}"
+            )
 
-    sections = [f"# Podcast 財經摘要 - {target.isoformat()}", "", "## 成功摘要"]
-    for episode, summary in episode_summaries:
-        link = episode.link or "原始連結未提供"
-        sections.append(
-            f"### {episode.source_name} - {episode.title}\n\n"
-            f"發布：{episode.pub_dt.strftime('%Y-%m-%d %H:%M')}\n"
-            f"原始連結：{link}\n\n"
-            f"{summary.strip()}"
-        )
+    if no_new_sources:
+        sections.extend(["", "## 無新集數", "\n".join(f"- {source}" for source in sorted(set(no_new_sources)))])
 
-    links = []
-    for episode, _summary in episode_summaries:
-        link = episode.link or "原始連結未提供"
-        links.append(f"- {episode.source_name} - {episode.title}: {link}")
-    sections.extend(["", "## 原始集數連結", "\n".join(links)])
+    if processing_errors:
+        sections.extend(["", "## 失敗需人工確認", "\n".join(f"- {error.format()}" for error in processing_errors)])
+
+    if episode_summaries:
+        links = []
+        for episode, _summary in episode_summaries:
+            link = episode.link or "原始連結未提供"
+            links.append(f"- {episode.source_name} - {episode.title}: {link}")
+        sections.extend(["", "## 原始集數連結", "\n".join(links)])
+
+    if checked_sources:
+        sections.extend(["", "## 已檢查 Podcast Sources", "\n".join(f"- {source}" for source in checked_sources)])
+
     return "\n\n".join(sections).rstrip()
+
+
+def build_kol_radar_section(
+    episode_summaries: list[tuple[Episode, str]],
+    *,
+    cost_tracker: CostTracker | None = None,
+    failure_count: int = 0,
+) -> str:
+    signals_by_episode = [
+        (episode, build_episode_radar_metadata(summary))
+        for episode, summary in episode_summaries
+    ]
+    topic_stats = aggregate_topic_stats(signals_by_episode)
+    macro_keywords = aggregate_macro_keywords(signals_by_episode)
+    consensus = [
+        format_topic_stat(name, stat)
+        for name, stat in sorted_topic_stats(topic_stats)
+        if stat["episode_count"] >= 2
+    ]
+    top_topics = [format_topic_stat(name, stat) for name, stat in sorted_topic_stats(topic_stats)[:5]]
+    disagreement = [
+        format_topic_stat(name, stat)
+        for name, stat in sorted_topic_stats(topic_stats)
+        if len(nonzero_stances(stat)) >= 2
+    ]
+    single_episode = [
+        format_topic_stat(name, stat)
+        for name, stat in sorted_topic_stats(topic_stats)
+        if stat["episode_count"] == 1
+    ][:5]
+    total_cost = cost_tracker.summary().get("total_estimated_usd", 0.0) if cost_tracker else 0.0
+
+    return "\n".join(
+        [
+            "## KOL 共識雷達",
+            f"- 今日共識題材：{join_or_none(consensus)}",
+            f"- 升溫/高頻題材：{join_or_none(top_topics)}",
+            f"- 主要分歧：{join_or_none(disagreement)}",
+            f"- 單集但值得追蹤：{join_or_none(single_episode)}",
+            f"- 宏觀關鍵字：{join_or_none(macro_keywords[:8])}",
+            f"- 狀態：成功分析 {len(episode_summaries)} 集，失敗需確認 {failure_count} 項，預估成本 ${total_cost:.6f}",
+        ]
+    )
+
+
+def aggregate_topic_stats(signals_by_episode: list[tuple[Episode, dict]]) -> dict[str, dict]:
+    stats: dict[str, dict] = {}
+    for episode, signals in signals_by_episode:
+        for topic in signals.get("topics", []):
+            name = str(topic.get("name") or "").strip()
+            if not name:
+                continue
+            stat = stats.setdefault(
+                name,
+                {
+                    "episode_keys": set(),
+                    "sources": set(),
+                    "stances": {STANCE_BULLISH: 0, STANCE_BEARISH: 0, STANCE_NEUTRAL: 0},
+                },
+            )
+            stat["episode_keys"].add(episode.key)
+            stat["sources"].add(episode.source_name)
+            stance = topic.get("stance") if topic.get("stance") in stat["stances"] else STANCE_NEUTRAL
+            stat["stances"][stance] += 1
+
+    for stat in stats.values():
+        stat["episode_count"] = len(stat["episode_keys"])
+        stat["source_count"] = len(stat["sources"])
+    return stats
+
+
+def aggregate_macro_keywords(signals_by_episode: list[tuple[Episode, dict]]) -> list[str]:
+    counts: dict[str, int] = {}
+    for _episode, signals in signals_by_episode:
+        for keyword in signals.get("macro_keywords", []):
+            counts[keyword] = counts.get(keyword, 0) + 1
+    return [item for item, _count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))]
+
+
+def sorted_topic_stats(topic_stats: dict[str, dict]) -> list[tuple[str, dict]]:
+    return sorted(
+        topic_stats.items(),
+        key=lambda item: (-item[1]["source_count"], -item[1]["episode_count"], item[0]),
+    )
+
+
+def format_topic_stat(name: str, stat: dict) -> str:
+    stances = stat["stances"]
+    stance_parts = []
+    if stances[STANCE_BULLISH]:
+        stance_parts.append(f"偏多 {stances[STANCE_BULLISH]}")
+    if stances[STANCE_BEARISH]:
+        stance_parts.append(f"偏空 {stances[STANCE_BEARISH]}")
+    if stances[STANCE_NEUTRAL]:
+        stance_parts.append(f"中性 {stances[STANCE_NEUTRAL]}")
+    stance_text = " / ".join(stance_parts) if stance_parts else "中性 0"
+    return f"{name}（{stat['episode_count']} 集 / {stat['source_count']} source；{stance_text}）"
+
+
+def nonzero_stances(stat: dict) -> list[str]:
+    return [stance for stance, count in stat["stances"].items() if count > 0]
+
+
+def join_or_none(items: list[str]) -> str:
+    return "、".join(items) if items else "無"
+
+
+def build_daily_warnings(episode_summaries: list[tuple[Episode, str]], cost_tracker: CostTracker | None) -> list[str]:
+    warnings: list[str] = []
+    episode_threshold = os.getenv("EPISODE_WARNING_COUNT")
+    if episode_threshold and len(episode_summaries) > int(episode_threshold):
+        warnings.append(f"- 今日處理集數 {len(episode_summaries)} 超過警示門檻 {episode_threshold}。")
+    cost_threshold = os.getenv("COST_WARNING_USD")
+    total_cost = cost_tracker.summary().get("total_estimated_usd", 0.0) if cost_tracker else 0.0
+    if cost_threshold and total_cost > float(cost_threshold):
+        warnings.append(f"- 今日預估成本 ${total_cost:.6f} 超過警示門檻 ${float(cost_threshold):.6f}。")
+    return warnings
 
 
 def send_email(config: dict, subject: str, body: str) -> None:
@@ -1275,7 +1425,7 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
     target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
     dates = selected_dates(target, args.lookback_days)
-    send_empty = os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
+    send_empty = args.send_email or os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
     transcribe_audio = os.getenv("TRANSCRIBE_AUDIO", "true").lower() == "true"
     max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
 
@@ -1293,9 +1443,12 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
         episodes: list[Episode] = []
+        checked_sources: list[str] = []
+        no_new_sources: list[str] = []
         processing_errors: list[ProcessingError] = []
         for source in find_sources(config, args.source_name):
             source_name = source.get("name", "(unnamed)")
+            checked_sources.append(source_name)
             print(f"Fetching {source_name}")
             run_logger.log("rss", "fetching source", source=source_name, url=source.get("url"))
             try:
@@ -1312,9 +1465,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 print(f"ERROR: {error.format()}", file=sys.stderr)
                 continue
 
+            matching_count = 0
             for episode in source_episodes:
                 if episode.pub_dt.date() in dates:
                     episodes.append(episode)
+                    matching_count += 1
+            if matching_count == 0:
+                no_new_sources.append(source_name)
             run_logger.log("rss", "source fetched", source=source_name, episodes=len(source_episodes))
 
         episodes.sort(key=lambda item: item.pub_dt)
@@ -1327,12 +1484,14 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             run_logger.log("finish", "no pending episodes; output skipped")
             return 0
 
-        try:
-            from openai import OpenAI
-        except ModuleNotFoundError as exc:
-            raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
-
-        client = OpenAI()
+        if pending:
+            try:
+                from openai import OpenAI
+            except ModuleNotFoundError as exc:
+                raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+            client = OpenAI()
+        else:
+            client = None
         cost_tracker = CostTracker()
         episode_summaries: list[tuple[Episode, str]] = []
         pending_state_records: list[tuple[str, dict]] = []
@@ -1375,6 +1534,9 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                             summary_source=result.summary_source,
                             digest_date=target.isoformat(),
                             transcription_error=result.transcription_error,
+                            metadata={
+                                "kol_radar_signals": build_episode_radar_metadata(result.summary),
+                            },
                         )
                     )
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
@@ -1397,39 +1559,55 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         if episode_summaries:
             run_logger.log("digest", "building daily digest", summaries=len(episode_summaries))
-            digest = build_daily_digest(client, target, episode_summaries, cost_tracker=cost_tracker)
+            digest = build_daily_digest(
+                client,
+                target,
+                episode_summaries,
+                cost_tracker=cost_tracker,
+                checked_sources=checked_sources,
+                no_new_sources=no_new_sources,
+                processing_errors=processing_errors,
+            )
         else:
-            digest = f"# Podcast 財經摘要 - {target.isoformat()}\n\n偵測到 {len(pending)} 集待處理，但沒有成功產生摘要。"
-        if processing_errors:
-            digest += "\n\n## 處理錯誤\n" + "\n".join(f"- {error.format()}" for error in processing_errors)
+            digest = build_daily_digest(
+                client,
+                target,
+                episode_summaries,
+                cost_tracker=cost_tracker,
+                checked_sources=checked_sources,
+                no_new_sources=no_new_sources,
+                processing_errors=processing_errors,
+            )
+        if processing_errors and "## 失敗需人工確認" not in digest:
+            digest += "\n\n## 失敗需人工確認\n" + "\n".join(f"- {error.format()}" for error in processing_errors)
 
         output_path.write_text(digest, encoding="utf-8")
-        save_json(
-            cost_path,
+        error_records = [
             {
-                "target_date": target.isoformat(),
-                "episodes_found": len(episodes),
-                "episodes_pending": len(pending),
-                "episodes_summarized": len(episode_summaries),
-                "errors": [
-                    {
-                        "source": error.source,
-                        "episode": error.episode,
-                        "stage": error.stage,
-                        "reason": error.reason,
-                    }
-                    for error in processing_errors
-                ],
-                "log_path": str(run_logger.path),
-                "costs": cost_tracker.summary(),
-            },
-        )
+                "source": error.source,
+                "episode": error.episode,
+                "stage": error.stage,
+                "reason": error.reason,
+            }
+            for error in processing_errors
+        ]
+        cost_payload = {
+            "target_date": target.isoformat(),
+            "episodes_found": len(episodes),
+            "episodes_pending": len(pending),
+            "episodes_summarized": len(episode_summaries),
+            "errors": error_records,
+            "log_path": str(run_logger.path),
+            "costs": cost_tracker.summary(),
+        }
+        save_json(cost_path, cost_payload)
         run_logger.log("cost", "cost report written", path=cost_path)
 
+        episode_analysis_ids: list[int] = []
         if pending_analysis_records:
             store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             for record in pending_analysis_records:
-                store.save_episode_analysis(
+                analysis_id = store.save_episode_analysis(
                     EpisodeAnalysisRecord(
                         episode=record.episode,
                         analysis_text=record.analysis_text,
@@ -1440,14 +1618,46 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                         digest_path=output_path,
                         cost_path=cost_path,
                         transcription_error=record.transcription_error,
+                        metadata=record.metadata,
                     )
                 )
+                episode_analysis_ids.append(analysis_id)
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
-        subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} {target.isoformat()}"
+        subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} KOL 共識雷達 {target.isoformat()}"
+        if not args.dry_run:
+            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            store.save_daily_digest(
+                DailyDigestRecord(
+                    digest_date=target.isoformat(),
+                    generated_at=datetime.now(tz),
+                    digest_markdown=digest,
+                    checked_sources=checked_sources,
+                    no_new_sources=no_new_sources,
+                    errors=error_records,
+                    episode_analysis_ids=episode_analysis_ids,
+                    output_path=output_path,
+                    cost_path=cost_path,
+                    cost_metadata=cost_payload,
+                    email_subject=subject,
+                    email_status="pending_email" if args.send_email else "not_requested",
+                )
+            )
+            run_logger.log(
+                "analysis_store",
+                "daily digest persisted",
+                digest_date=target.isoformat(),
+                episode_analysis_count=len(episode_analysis_ids),
+            )
         if args.dry_run:
             print("\n--- DRY RUN DIGEST ---\n")
             print(textwrap.shorten(digest.replace("\n", " "), width=2000, placeholder=" ..."))
+            if args.send_email:
+                print("\n--- DRY RUN EMAIL PREVIEW ---\n")
+                print(f"Recipient: {config['email']['recipient']}")
+                print(f"Subject: {subject}")
+                print("Body:")
+                print(digest)
             print(f"\nDigest written to {output_path}")
             print(f"Cost report written to {cost_path}")
             print(f"Run log written to {run_logger.path}")
@@ -1456,14 +1666,28 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         if args.send_email:
             run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
-            send_email(config, subject, digest)
+            try:
+                send_email(config, subject, digest)
+            except Exception:
+                EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+                    digest_date=target.isoformat(),
+                    email_status="failed",
+                )
+                raise
             print(f"Email sent to {config['email']['recipient']}")
-            emailed_at = datetime.now(tz).isoformat()
+            emailed_at_dt = datetime.now(tz)
+            emailed_at = emailed_at_dt.isoformat()
             for episode_key, state_record in pending_state_records:
                 state_record["emailed_at"] = emailed_at
                 state_record["delivery_status"] = "delivered"
                 processed[episode_key] = state_record
-            save_json(STATE_PATH, state)
+            if pending_state_records:
+                save_json(STATE_PATH, state)
+            EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+                digest_date=target.isoformat(),
+                email_status="delivered",
+                emailed_at=emailed_at_dt,
+            )
 
         print(f"Digest written to {output_path}")
         print(f"Cost report written to {cost_path}")

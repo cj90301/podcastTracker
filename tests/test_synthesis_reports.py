@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from analysis_store import EpisodeAnalysisRecord, EpisodeAnalysisStore
 from podcast_models import Episode
 from synthesis_periods import scheduled_synthesis_report_period
-from synthesis_reports import generate_scheduled_synthesis_report, parse_mentions_json
+from synthesis_reports import generate_scheduled_synthesis_report, format_episode_analyses, parse_mentions_json
 
 
 def sample_episode(source: str, title: str, guid: str) -> Episode:
@@ -35,6 +35,52 @@ def seed_analysis(store: EpisodeAnalysisStore, source: str, title: str, guid: st
             digest_date="2026-06-18",
         )
     )
+
+
+def test_format_episode_analyses_includes_structured_kol_radar_signals(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=sample_episode("Feed A", "Episode A", "guid-a"),
+            analysis_text="AI server supply chain",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-18",
+            metadata={
+                "kol_radar_signals": {
+                    "schema_version": 1,
+                    "topics": [
+                        {
+                            "name": "AI 伺服器",
+                            "stance": "bullish",
+                            "stance_label": "偏多",
+                            "thesis": "AI rack 拉貨明確",
+                            "risks": ["估值偏高"],
+                            "companies": ["台積電"],
+                            "industries": ["半導體"],
+                            "macro_keywords": ["降息"],
+                        }
+                    ],
+                    "companies": [{"name": "台積電", "topic": "AI 伺服器", "context": "CoWoS"}],
+                    "industries": ["半導體"],
+                    "macro_keywords": ["降息"],
+                }
+            },
+        )
+    )
+    analyses = store.list_episode_analyses(
+        period_start=datetime.fromisoformat("2026-06-18T00:00:00+08:00"),
+        period_end=datetime.fromisoformat("2026-06-21T23:59:59+08:00"),
+        generated_at=datetime.fromisoformat("2026-06-22T08:00:00+08:00"),
+    )
+
+    formatted = format_episode_analyses(analyses)
+
+    assert "Structured KOL Radar Signals:" in formatted
+    assert "AI 伺服器 | stance=bullish (偏多)" in formatted
+    assert "companies=台積電" in formatted
+    assert "Industries: 半導體" in formatted
+    assert "Macro Keywords: 降息" in formatted
 
 
 def test_generate_scheduled_synthesis_report_stores_completed_report(tmp_path):

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{{ digest.email_subject or digest.digest_date }}{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>{{ digest.email_subject or digest.digest_date }}</h1>
+  <span class="status status-{{ digest.email_status }}">{{ digest.email_status }}</span>
+</section>
+
+<dl class="meta-grid">
+  <div><dt>Digest Date</dt><dd>{{ digest.digest_date }}</dd></div>
+  <div><dt>Generated At</dt><dd>{{ digest.generated_at }}</dd></div>
+  <div><dt>Emailed At</dt><dd>{{ digest.emailed_at or "未寄送" }}</dd></div>
+  <div><dt>Episode Analyses</dt><dd>{{ digest.episode_analyses | length }}</dd></div>
+  <div><dt>Digest Path</dt><dd>{{ digest.output_path or "未記錄" }}</dd></div>
+  <div><dt>Cost Path</dt><dd>{{ digest.cost_path or "未記錄" }}</dd></div>
+</dl>
+
+{% if digest.errors %}
+<section class="notice">
+  <h2>失敗需人工確認</h2>
+  <ul>
+  {% for error in digest.errors %}
+    <li>{{ error.source }} - {{ error.episode or "(no episode)" }} [{{ error.stage }}]: {{ error.reason }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="content">
+  {{ digest.display_markdown | markdown }}
+</section>
+
+<section>
+  <h2>本日單集分析</h2>
+  <ul class="report-list">
+  {% for analysis in digest.episode_analyses %}
+    <li>
+      <a href="/episodes/{{ analysis.id }}">{{ analysis.episode_title }}</a>
+      <span>{{ analysis.podcast_source }}</span>
+      <span>Analysis Created At: {{ analysis.analysis_created_at }}</span>
+      <span>Summary Source: {{ analysis.summary_source }}</span>
+      {% if analysis.episode_link %}
+        <span>原始連結：<a href="{{ analysis.episode_link }}">{{ analysis.episode_link }}</a></span>
+      {% endif %}
+    </li>
+  {% else %}
+    <li class="muted">這天沒有成功產生新的 Episode Analysis。</li>
+  {% endfor %}
+  </ul>
+</section>
+
+<section class="columns">
+  <div>
+    <h2>已檢查 Podcast Sources</h2>
+    <ul class="item-list">
+    {% for source in digest.checked_sources %}
+      <li>{{ source }}</li>
+    {% else %}
+      <li class="muted">未記錄</li>
+    {% endfor %}
+    </ul>
+  </div>
+  <div>
+    <h2>無新集數</h2>
+    <ul class="item-list">
+    {% for source in digest.no_new_sources %}
+      <li>{{ source }}</li>
+    {% else %}
+      <li class="muted">無</li>
+    {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endblock %}
