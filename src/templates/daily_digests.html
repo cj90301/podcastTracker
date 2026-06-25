@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}每日 Digest{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>每日 Digest</h1>
+  <p class="muted">每日 KOL 共識雷達與 Daily Digest 記錄。</p>
+</section>
+
+<ul class="report-list">
+{% for digest in digests %}
+  <li>
+    <a href="/daily-digests/{{ digest.id }}">{{ digest.email_subject or digest.digest_date }}</a>
+    <span class="status status-{{ digest.email_status }}">{{ digest.email_status }}</span>
+    <span>{{ digest.digest_date }} · {{ digest.episode_analysis_count }} 集分析</span>
+    <span>Generated At: {{ digest.generated_at }}</span>
+  </li>
+{% else %}
+  <li class="muted">尚無每日 Digest</li>
+{% endfor %}
+</ul>
+{% endblock %}

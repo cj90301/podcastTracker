@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from analysis_store import (
+    DailyDigestRecord,
     EpisodeAnalysisRecord,
     EpisodeAnalysisStore,
     MentionRecord,
@@ -113,6 +114,53 @@ def seed_completed_report(db_path: Path) -> int:
     return report_id
 
 
+def seed_daily_digest(db_path: Path, *, empty: bool = False) -> int:
+    store = EpisodeAnalysisStore(db_path)
+    analysis_ids = []
+    if not empty:
+        analysis_ids.append(
+            store.save_episode_analysis(
+                EpisodeAnalysisRecord(
+                    episode=sample_episode(),
+                    analysis_text="# Episode Analysis\n\nAI server demand should stay on episode page only",
+                    analysis_created_at=datetime.fromisoformat("2026-06-18T09:00:00+08:00"),
+                    summary_source="transcript",
+                    digest_date="2026-06-18",
+                    prompt_version="episode-v1",
+                    model="gpt-episode",
+                )
+            )
+        )
+    return store.save_daily_digest(
+        DailyDigestRecord(
+            digest_date="2026-06-18",
+            generated_at=datetime.fromisoformat("2026-06-18T10:00:00+08:00"),
+            digest_markdown=(
+                "# Podcast 財經摘要 - 2026-06-18\n\n"
+                "## KOL 共識雷達\n\n"
+                "今日共識題材：AI 伺服器\n\n"
+                "## 成功摘要\n\n"
+                "### Feed A - Episode A\n\n"
+                "AI server demand should stay on episode page only\n\n"
+                "## 原始集數連結\n\n"
+                "- Feed A - Episode A: https://example.test/guid-a\n\n"
+                "## 已檢查 Podcast Sources\n\n"
+                "- Feed A\n"
+            ),
+            checked_sources=["Feed A", "Feed B"],
+            no_new_sources=["Feed B"],
+            errors=[{"source": "Bad Feed", "episode": "", "stage": "rss", "reason": "RSS exploded"}],
+            episode_analysis_ids=analysis_ids,
+            output_path=Path("data/digests/2026-06-18.txt"),
+            cost_path=Path("data/costs/2026-06-18.json"),
+            cost_metadata={"episodes_summarized": len(analysis_ids)},
+            email_subject="[Podcast] KOL 共識雷達 2026-06-18",
+            email_status="delivered",
+            emailed_at=datetime.fromisoformat("2026-06-18T10:05:00+08:00"),
+        )
+    )
+
+
 def seed_report(db_path: Path, status: str, markdown: str, error_summary: str | None = None) -> int:
     store = EpisodeAnalysisStore(db_path)
     return store.save_synthesis_report(
@@ -135,12 +183,52 @@ def seed_report(db_path: Path, status: str, markdown: str, error_summary: str | 
 def test_home_page_handles_empty_database(tmp_path):
     response = client_for(tmp_path / "podcast_tracker.db").get("/")
     analyses = client_for(tmp_path / "podcast_tracker.db").get("/analyses")
+    digests = client_for(tmp_path / "podcast_tracker.db").get("/daily-digests")
 
     assert response.status_code == 200
     assert "尚無綜整報告" in response.text
     assert "歷史報告" in response.text
     assert "歷史分析結果" in response.text
     assert "尚無分析結果" in analyses.text
+    assert digests.status_code == 200
+    assert "尚無每日 Digest" in digests.text
+
+
+def test_daily_digest_pages_show_digest_and_episode_links_without_analysis_body(tmp_path):
+    db_path = tmp_path / "podcast_tracker.db"
+    digest_id = seed_daily_digest(db_path)
+    client = client_for(db_path)
+
+    listing = client.get("/daily-digests")
+    detail = client.get(f"/daily-digests/{digest_id}")
+
+    assert listing.status_code == 200
+    assert "[Podcast] KOL 共識雷達 2026-06-18" in listing.text
+    assert "/daily-digests/" in listing.text
+    assert "1 集分析" in listing.text
+    assert detail.status_code == 200
+    assert "今日共識題材：AI 伺服器" in detail.text
+    assert "Episode A" in detail.text
+    assert "/episodes/1" in detail.text
+    assert "Feed A" in detail.text
+    assert "Feed B" in detail.text
+    assert "RSS exploded" in detail.text
+    assert "AI server demand should stay on episode page only" not in detail.text
+    assert "成功摘要" not in detail.text
+
+
+def test_daily_digest_detail_handles_empty_day_and_404(tmp_path):
+    db_path = tmp_path / "podcast_tracker.db"
+    digest_id = seed_daily_digest(db_path, empty=True)
+    client = client_for(db_path)
+
+    detail = client.get(f"/daily-digests/{digest_id}")
+    missing = client.get("/daily-digests/999")
+
+    assert detail.status_code == 200
+    assert "這天沒有成功產生新的 Episode Analysis。" in detail.text
+    assert "0</dd>" in detail.text
+    assert missing.status_code == 404
 
 
 def test_seeded_report_episode_company_and_topic_pages(tmp_path):

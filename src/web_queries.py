@@ -41,6 +41,89 @@ def latest_report(db_path: Path) -> dict | None:
     return reports[0] if reports else None
 
 
+def list_daily_digests(db_path: Path) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT dd.id, dd.digest_date, dd.generated_at, dd.email_subject,
+                   dd.email_status, dd.output_path, dd.cost_metadata_json,
+                   COUNT(ddi.id) AS episode_analysis_count
+            FROM daily_digests dd
+            LEFT JOIN daily_digest_items ddi ON ddi.daily_digest_id = dd.id
+            GROUP BY dd.id
+            ORDER BY dd.digest_date DESC, dd.generated_at DESC, dd.id DESC
+            """
+        ).fetchall()
+    digests = []
+    for row in rows:
+        item = dict(row)
+        item["cost_metadata"] = json.loads(item["cost_metadata_json"] or "{}")
+        digests.append(item)
+    return digests
+
+
+def get_daily_digest(db_path: Path, digest_id: int) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT id, digest_date, generated_at, digest_markdown,
+                   checked_sources_json, no_new_sources_json, errors_json,
+                   output_path, cost_path, cost_metadata_json,
+                   email_subject, email_status, emailed_at
+            FROM daily_digests
+            WHERE id = ?
+            """,
+            (digest_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        episode_rows = connection.execute(
+            """
+            SELECT ea.id, e.podcast_source, e.title AS episode_title,
+                   e.link AS episode_link, ea.analysis_created_at,
+                   ea.summary_source, ddi.position
+            FROM daily_digest_items ddi
+            JOIN episode_analyses ea ON ea.id = ddi.episode_analysis_id
+            JOIN episodes e ON e.episode_key = ea.episode_key
+            WHERE ddi.daily_digest_id = ?
+            ORDER BY ddi.position, ddi.id
+            """,
+            (digest_id,),
+        ).fetchall()
+
+    digest = dict(row)
+    digest["checked_sources"] = json.loads(digest["checked_sources_json"] or "[]")
+    digest["no_new_sources"] = json.loads(digest["no_new_sources_json"] or "[]")
+    digest["errors"] = json.loads(digest["errors_json"] or "[]")
+    digest["cost_metadata"] = json.loads(digest["cost_metadata_json"] or "{}")
+    digest["display_markdown"] = daily_digest_display_markdown(digest["digest_markdown"])
+    digest["episode_analyses"] = [dict(episode_row) for episode_row in episode_rows]
+    return digest
+
+
+def daily_digest_display_markdown(markdown_text: str) -> str:
+    omitted_headings = {"成功摘要", "原始集數連結"}
+    sections: list[list[str]] = []
+    current: list[str] = []
+    for line in (markdown_text or "").splitlines():
+        if line.startswith("## "):
+            if current:
+                sections.append(current)
+            current = [line]
+        else:
+            current.append(line)
+    if current:
+        sections.append(current)
+
+    kept_sections = []
+    for section in sections:
+        heading = section[0].removeprefix("## ").strip() if section and section[0].startswith("## ") else ""
+        if heading in omitted_headings:
+            continue
+        kept_sections.append("\n".join(section).strip())
+    return "\n\n".join(section for section in kept_sections if section).strip()
+
+
 def get_report(db_path: Path, report_id: int) -> dict | None:
     with connect(db_path) as connection:
         row = connection.execute(
