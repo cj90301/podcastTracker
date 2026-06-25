@@ -4,7 +4,7 @@
 
 ## 目前主線
 
-專案主成功標準已重新定義為：**財經 KOL 共識雷達**。
+專案主成功標準是：**財經 KOL 共識雷達**。
 
 目標是定期取得追蹤的財經 podcast 內容後，讓使用者可以：
 
@@ -15,7 +15,7 @@
 
 NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共識雷達主線。
 
-目前狀態：**Stage 2 每日 KOL 共識雷達 Email 已完成主要功能，Stage 3.5 本機 SQLite / Web Viewer 已前進到 Daily Digest 可查詢；下一步應優先補單集 runtime persistence 與 single-episode artifact backfill。**
+目前狀態：**Stage 2 每日 KOL 共識雷達 Email 已完成主要功能；Stage 3.5 本機 SQLite / Web Viewer 已支援 Daily Digest、Episode Analysis、Synthesis Report 的主要查詢路徑；single-episode runtime persistence 與 artifact backfill 也已補齊。下一步應回到週一/週四題材熱度與共識週報，以及 KOL radar signal 的網站瀏覽。**
 
 ## 最新進度摘要
 
@@ -25,7 +25,10 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - #47 已完成每日 KOL 共識雷達 email，包含空日寄送、dry-run preview、成功/無新集數/失敗區塊與成本/集數警示。
 - #51 已完成 Daily Digest SQLite persistence。
 - #52 已完成 Local Web Viewer 的 Daily Digest list/detail 頁。
-- 目前完整測試：`69 passed, 1 warning`。
+- 已新增 `OPENAI_FORCE_TLS12=true` 支援，解決目前本機 Python/OpenSSL 預設 TLS 連 OpenAI SDK 被 reset 的問題。
+- #53 已完成 `--latest-only` 單集分析 runtime 寫入 SQLite。
+- #54 已完成 single-episode analysis artifacts backfill。
+- 目前完整測試：`73 passed, 1 warning`。
 
 ## 已完成的 GitHub Issues
 
@@ -34,14 +37,14 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - #47 Send daily KOL Consensus Radar email with episode analyses
 - #51 Persist Daily Digest Records to SQLite
 - #52 Show Daily Digests in the Local Web Viewer
+- #53 Persist Single-Episode Analyses at Runtime
+- #54 Backfill Single-Episode Analysis Artifacts Into SQLite
 
 ## 已建立但尚未完成的 GitHub Issues
 
 - #48 Generate Monday and Thursday Topic Heat and Consensus Reports
 - #49 Expose KOL radar browsing in the local web viewer
 - #50 Validate scheduled delivery for daily radar and Monday Thursday reports
-- #53 Persist Single-Episode Analyses at Runtime
-- #54 Backfill Single-Episode Analysis Artifacts Into SQLite
 
 ## Stage 狀態
 
@@ -56,11 +59,11 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - `--dry-run` 不更新 `data/state.json`。
 - YAML prompt 設定已成為主要 prompt source，保留 legacy properties fallback。
 - 每日流程會把 Episode Analysis 寫入 SQLite，並保存 `metadata_json.kol_radar_signals`。
+- `--latest-only` 單集分析成功後會寫入 SQLite，保存 analysis text、analysis time、summary source、model、analysis/cost/transcript paths、`kol_radar_signals` 與 `single_episode_artifacts`。
 
-仍不足：
+仍待觀察：
 
-- `--latest-only` 單集分析目前尚未在 runtime 寫入 SQLite，已建立 #53。
-- 歷史 single-episode artifact 尚未能自動 backfill 到 SQLite，已建立 #54。
+- 真實單集分析資料量變多後，需確認同一集重跑時的 analysis timestamp 與網站呈現是否符合閱讀需求。
 
 ### Stage 1.8: Reliability Gate
 
@@ -73,6 +76,7 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - state delivery metadata：`summary_source`、`emailed_at`、`digest_date`、`delivery_status`。
 - email 失敗不更新 state。
 - `--dry-run --send-email` 可預覽 recipient、subject、body，且不送 SMTP、不改 state。
+- OpenAI client factory 支援 `OPENAI_FORCE_TLS12=true`，可在本機 TLS 1.3 被 reset 時強制走 TLS 1.2。
 
 仍待驗證：
 
@@ -88,10 +92,11 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - 空日 `--send-email` 也會寄出，不需 OpenAI。
 - `--dry-run --send-email` 只顯示預覽，不送 SMTP、不改 state、不寫 SQLite。
 - 支援 `COST_WARNING_USD` 與 `EPISODE_WARNING_COUNT`。
+- SMTP password 更新後，測試寄送指定 Daily Digest + 三篇節目分析內容成功。
 
 仍待驗證：
 
-- 真實 SMTP / Windows Scheduler 連續運作。
+- 真實 Windows Scheduler 連續運作。
 - 每日 email 的可讀性與資訊密度，需要累積幾天實際內容後微調。
 
 ### Stage 3: Windows 排程與 7 天驗證
@@ -115,6 +120,10 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - Daily run 非 dry-run 時會保存 Daily Digest record，包含 digest markdown、checked sources、no-new sources、errors、artifact paths、cost metadata、email subject/status。
 - Empty-day email 也會保存 Daily Digest record，且 episode items 為 0。
 - Email 成功會把 Daily Digest email status 更新為 `delivered`；失敗會更新為 `failed`。
+- `--latest-only` 產生的單集分析會寫入 SQLite，並可供網站與週報讀取。
+- `--backfill-analyses` 會同時支援：
+  - Daily artifact backfill：`data/state.json` + `data/digests/YYYY-MM-DD.txt`
+  - Single-episode artifact backfill：`data/costs/*-cost.json` + `artifacts.analysis_path`
 - Local Web Viewer 已有：
   - `/` 最新 synthesis report
   - `/reports`
@@ -133,7 +142,7 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 仍不足：
 
 - #48 週一/週四題材熱度與共識週報仍待實作/整合到正式交付流程。
-- #49 KOL radar browsing 仍待擴充，尤其是依題材、公司、節目瀏覽所有 radar signals。
+- #49 KOL radar browsing 仍待擴充，尤其是依題材、公司、節目瀏覽所有 `kol_radar_signals`。
 - 網站尚未有 podcast/source 專頁。
 - Daily Digest detail 目前會過濾「成功摘要」與「原始集數連結」段落，之後若 Daily Digest markdown 結構改版，需要同步維護過濾規則。
 
@@ -154,7 +163,7 @@ SQLite 目前承擔網站查詢、週報輸入與來源追溯：
 ### Mail
 
 - 每日 `(1) Daily Digest / KOL 共識雷達`：已完成主要功能。
-- 每日 `(2) 每集節目完整分析內容`：每日 digest/email 已包含；單集 runtime persistence 尚待 #53。
+- 每日 `(2) 每集節目完整分析內容`：每日 digest/email 已包含；`--latest-only` 單集 runtime persistence 已完成。
 - 每週一、四 `synthesis_reports`：資料結構與部分生成流程存在，正式交付仍待 #48/#50。
 
 ### Website
@@ -169,24 +178,23 @@ SQLite 目前承擔網站查詢、週報輸入與來源追溯：
 
 目前有三種概念：
 
-1. Daily Artifact Backfill：已存在，從 `data/state.json` 與 `data/digests/YYYY-MM-DD.txt` 匯入 Episode Analysis。
-2. Single-Episode Artifact Backfill：尚未實作，已建立 #54。
-3. Runtime Persist：每日流程已完成；`--latest-only` 尚待 #53。
+1. Daily Artifact Backfill：已完成，從 `data/state.json` 與 `data/digests/YYYY-MM-DD.txt` 匯入 Episode Analysis。
+2. Single-Episode Artifact Backfill：已完成，從 `data/costs/*-cost.json` 的 `artifacts.analysis_path` 匯入 Episode Analysis。
+3. Runtime Persist：每日流程與 `--latest-only` 均已完成。
 
 Single Episode Backfill 與 Daily Digest Backfill 差異：
 
 - Daily Digest Backfill 的資料來源是 `data/state.json` + `data/digests/YYYY-MM-DD.txt`，適合每日流程產物。
-- Single Episode Backfill 的資料來源應是 `data/costs/{episode-slug}-cost.json` + `data/digests/{episode-slug}-analysis.txt` + optional transcript，適合歷史 `--latest-only` 產物。
+- Single Episode Backfill 的資料來源是 `data/costs/{episode-slug}-cost.json` + `data/digests/{episode-slug}-analysis.txt` + optional transcript，適合歷史 `--latest-only` 產物。
 
 ## 建議下一步
 
 優先順序：
 
-1. 實作 #53：讓 `--latest-only` 單集分析在 runtime 寫入 SQLite。
-2. 實作 #54：把既有 single-episode analysis artifacts backfill 到 SQLite。
-3. 回頭檢查 #48：週一/週四 synthesis report 是否已符合「題材熱度與共識週報」格式。
-4. 實作/擴充 #49：網站依題材、公司、節目瀏覽 KOL radar signals。
-5. 執行 #50：正式排程與連續交付驗證。
+1. 實作/整理 #48：確認週一/週四 synthesis report 是否已符合「題材熱度與共識週報」格式，並補齊正式 email/web 交付。
+2. 實作/擴充 #49：網站依題材、公司、節目瀏覽 `kol_radar_signals`，不只依 report-level mentions。
+3. 執行 #50：正式排程與連續交付驗證。
+4. 補 podcast/source 瀏覽頁，讓網站能從節目角度進入所有分析。
 
 ## 驗證基準
 
@@ -199,7 +207,7 @@ Single Episode Backfill 與 Daily Digest Backfill 差異：
 結果：
 
 ```text
-69 passed, 1 warning
+73 passed, 1 warning
 ```
 
 已知 warning：
