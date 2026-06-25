@@ -459,6 +459,12 @@ def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
         def login(self, user, password):
             captured["login"] = (user, password)
 
+        def ehlo(self):
+            captured["ehlo"] = True
+
+        def has_extn(self, name):
+            return False
+
         def send_message(self, message):
             captured["message"] = message
 
@@ -478,6 +484,49 @@ def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
     assert "charset=\"utf-8\"" in raw
 
 
+def test_send_email_uses_smtputf8_when_available(isolated_paths, monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            captured["host"] = host
+            captured["port"] = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            captured["login"] = (user, password)
+
+        def ehlo(self):
+            captured["ehlo"] = True
+
+        def has_extn(self, name):
+            return name.lower() == "smtputf8"
+
+        def send_message(self, message, mail_options=None):
+            captured["message"] = message
+            captured["mail_options"] = mail_options
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", "body")
+
+    message = captured["message"]
+    raw = message.as_string()
+    assert "Subject: [Podcast] KOL 共識雷達 2026-06-25" in raw
+    assert "=?utf-8?" not in raw
+    assert captured["mail_options"] == ["SMTPUTF8", "BODY=8BITMIME"]
+    assert message.get_content_type() == "multipart/alternative"
+
+
 def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
     captured = {}
 
@@ -493,6 +542,12 @@ def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
 
         def login(self, user, password):
             pass
+
+        def ehlo(self):
+            pass
+
+        def has_extn(self, name):
+            return False
 
         def send_message(self, message):
             captured["message"] = message

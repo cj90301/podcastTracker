@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from email.header import Header
 from email.message import EmailMessage
+from email.policy import SMTP, SMTPUTF8
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -1283,20 +1284,31 @@ def send_email(config: dict, subject: str, body: str) -> None:
     if missing:
         raise RuntimeError(f"Missing email settings: {', '.join(missing)}")
 
-    message = EmailMessage()
-    message["From"] = sender
-    message["To"] = recipient
-    message["Subject"] = encode_email_header(subject)
-    message.set_content(body, charset="utf-8")
-    message.add_alternative(build_email_html(subject, body), subtype="html", charset="utf-8")
-
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
+        if hasattr(smtp, "ehlo"):
+            smtp.ehlo()
+        has_smtputf8 = bool(getattr(smtp, "has_extn", lambda _name: False)("smtputf8"))
+        if has_smtputf8:
+            message = build_email_message(sender, recipient, subject, body, utf8_headers=True)
+            smtp.send_message(message, mail_options=["SMTPUTF8", "BODY=8BITMIME"])
+            return
+        message = build_email_message(sender, recipient, subject, body, utf8_headers=False)
         smtp.send_message(message)
 
 
 def encode_email_header(value: str) -> str:
     return Header(value, "utf-8").encode()
+
+
+def build_email_message(sender: str, recipient: str, subject: str, body: str, *, utf8_headers: bool) -> EmailMessage:
+    message = EmailMessage(policy=SMTPUTF8 if utf8_headers else SMTP)
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = subject if utf8_headers else encode_email_header(subject)
+    message.set_content(body, charset="utf-8")
+    message.add_alternative(build_email_html(subject, body), subtype="html", charset="utf-8")
+    return message
 
 
 def build_email_html(subject: str, body: str) -> str:
