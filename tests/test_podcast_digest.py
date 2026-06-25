@@ -689,6 +689,21 @@ def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch,
             }
         },
     )
+    single_analysis_path = data_dir / "digests" / "good-feed-single-analysis.txt"
+    single_analysis_path.write_text("single episode analysis", encoding="utf-8")
+    pd.save_json(
+        data_dir / "costs" / "good-feed-single-cost.json",
+        {
+            "episode": {
+                "source": "Good Feed",
+                "title": "Single Episode",
+                "guid": "guid-single",
+                "pub_dt": "2026-06-17T10:00:00+08:00",
+            },
+            "artifacts": {"analysis_path": str(single_analysis_path)},
+            "costs": {},
+        },
+    )
     monkeypatch.setattr(pd, "DATA_DIR", data_dir)
     monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
     monkeypatch.setitem(sys.modules, "openai", None)
@@ -697,10 +712,10 @@ def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch,
     result = pd.main()
 
     assert result == 0
-    assert "Backfilled episode analyses: imported=1, skipped=0" in capsys.readouterr().out
+    assert "Backfilled episode analyses: imported=2, skipped=0" in capsys.readouterr().out
     with sqlite3.connect(data_dir / "podcast_tracker.db") as connection:
         count = connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0]
-    assert count == 1
+    assert count == 2
 
 
 def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monkeypatch, capsys):
