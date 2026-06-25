@@ -1311,6 +1311,16 @@ def build_email_message(sender: str, recipient: str, subject: str, body: str, *,
     return message
 
 
+def build_daily_digest_subject(config: dict, target: date) -> str:
+    prefix = str(config["email"].get("subject_prefix", "[Podcast Digest]"))
+    ascii_prefix = normalize_ascii_text(prefix) or "[Podcast Digest]"
+    return f"{ascii_prefix} KOL Consensus Radar {target.isoformat()}"
+
+
+def normalize_ascii_text(value: str) -> str:
+    return re.sub(r"[^\x00-\x7F]+", "", value).strip()
+
+
 def build_email_html(subject: str, body: str) -> str:
     lines = body.splitlines()
     parts = [
@@ -1760,7 +1770,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 episode_analysis_ids.append(analysis_id)
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
-        subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} KOL 共識雷達 {target.isoformat()}"
+        subject = build_daily_digest_subject(config, target)
         if not args.dry_run:
             store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             store.save_daily_digest(

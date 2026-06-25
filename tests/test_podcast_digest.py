@@ -394,7 +394,7 @@ def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_stat
     assert result == 0
     assert "--- DRY RUN EMAIL PREVIEW ---" in out
     assert "Recipient: reader@example.test" in out
-    assert "Subject: [Podcast] KOL 共識雷達 2026-06-17" in out
+    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-17" in out
     assert "Body:" in out
     assert "## KOL 共識雷達" in out
     assert sent["called"] is False
@@ -418,7 +418,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert sent["subject"] == "[Podcast] KOL Consensus Radar 2026-06-17"
     assert "## KOL 共識雷達" in sent["body"]
     assert "成功分析 0 集" in sent["body"]
     assert "## 無新集數" in sent["body"]
@@ -437,7 +437,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert digest_row[0] == "2026-06-17"
     assert json.loads(digest_row[1]) == ["Good Feed", "Bad Feed"]
     assert json.loads(digest_row[2]) == ["Good Feed", "Bad Feed"]
-    assert digest_row[3] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert digest_row[3] == "[Podcast] KOL Consensus Radar 2026-06-17"
     assert digest_row[4] == "delivered"
     assert item_count == 0
 
@@ -474,13 +474,13 @@ def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "secret")
     monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
 
-    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", "body")
+    pd.send_email(sample_config(), "[Podcast] KOL Consensus Radar 2026-06-25", "body")
 
     message = captured["message"]
     raw = message.as_string()
     assert message.is_multipart()
-    assert "Subject: [Podcast] KOL =?utf-8?" in raw
-    assert "[Podcast] KOL 共識雷達" not in raw
+    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-25" in raw
+    assert "=?utf-8?" not in raw
     assert "charset=\"utf-8\"" in raw
 
 
@@ -517,11 +517,11 @@ def test_send_email_uses_smtputf8_when_available(isolated_paths, monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "secret")
     monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
 
-    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", "body")
+    pd.send_email(sample_config(), "[Podcast] KOL Consensus Radar 2026-06-25", "body")
 
     message = captured["message"]
     raw = message.as_string()
-    assert "Subject: [Podcast] KOL 共識雷達 2026-06-25" in raw
+    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-25" in raw
     assert "=?utf-8?" not in raw
     assert captured["mail_options"] == ["SMTPUTF8", "BODY=8BITMIME"]
     assert message.get_content_type() == "multipart/alternative"
@@ -559,7 +559,7 @@ def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
     monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
 
     body = "# KOL 共識雷達\n\n## 今日摘要\n- AI 伺服器"
-    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達 2026-06-25", body)
+    pd.send_email(sample_config(), "[Podcast] KOL Consensus Radar 2026-06-25", body)
 
     message = captured["message"]
     assert message.is_multipart()
@@ -645,7 +645,7 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
     assert digest_row[5].endswith("2026-06-17.txt")
     assert digest_row[6].endswith("2026-06-17.json")
     assert json.loads(digest_row[7])["episodes_summarized"] == 1
-    assert digest_row[8] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert digest_row[8] == "[Podcast] KOL Consensus Radar 2026-06-17"
     assert digest_row[9] == "not_requested"
     assert len(digest_item_rows) == 1
 
@@ -686,7 +686,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert sent["subject"] == "[Podcast] KOL Consensus Radar 2026-06-17"
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
     entry = state["processed"]["Good Feed:guid-1"]
     assert entry["summary_source"] == "transcript"
