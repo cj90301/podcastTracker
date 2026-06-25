@@ -474,17 +474,18 @@ def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "secret")
     monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
 
-    pd.send_email(sample_config(), "[Podcast] KOL Consensus Radar 2026-06-25", "body")
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達測試 2026-06-26", "body")
 
     message = captured["message"]
     raw = message.as_string()
     assert message.is_multipart()
-    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-25" in raw
-    assert "=?utf-8?" not in raw
+    assert "Subject: [Podcast] KOL =?utf-8?" in raw
+    assert "[Podcast] KOL 共識雷達測試" not in raw
+    assert "????" not in raw
     assert "charset=\"utf-8\"" in raw
 
 
-def test_send_email_uses_smtputf8_when_available(isolated_paths, monkeypatch):
+def test_send_email_encodes_subject_even_when_smtputf8_available(isolated_paths, monkeypatch):
     captured = {}
 
     class FakeSMTP:
@@ -517,13 +518,14 @@ def test_send_email_uses_smtputf8_when_available(isolated_paths, monkeypatch):
     monkeypatch.setenv("SMTP_PASSWORD", "secret")
     monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
 
-    pd.send_email(sample_config(), "[Podcast] KOL Consensus Radar 2026-06-25", "body")
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達測試 2026-06-26", "body")
 
     message = captured["message"]
     raw = message.as_string()
-    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-25" in raw
-    assert "=?utf-8?" not in raw
-    assert captured["mail_options"] == ["SMTPUTF8", "BODY=8BITMIME"]
+    assert "Subject: [Podcast] KOL =?utf-8?" in raw
+    assert "[Podcast] KOL 共識雷達測試" not in raw
+    assert "????" not in raw
+    assert captured["mail_options"] is None
     assert message.get_content_type() == "multipart/alternative"
 
 
