@@ -1164,6 +1164,7 @@ def build_daily_digest(
     checked_sources: list[str] | None = None,
     no_new_sources: list[str] | None = None,
     processing_errors: list[ProcessingError] | None = None,
+    run_logger: RunLogger | None = None,
 ) -> str:
     if not episode_summaries:
         return build_local_daily_digest(
@@ -1175,31 +1176,50 @@ def build_daily_digest(
             processing_errors=processing_errors,
         )
 
-    prompt = render_prompt_template(
-        "daily_digest_prompt",
-        target_iso=target.isoformat(),
-        joined=build_daily_digest_input(
-            target=target,
-            episode_summaries=episode_summaries,
+    try:
+        prompt = render_prompt_template(
+            "daily_digest_prompt",
+            target_iso=target.isoformat(),
+            joined=build_daily_digest_input(
+                target=target,
+                episode_summaries=episode_summaries,
+                checked_sources=checked_sources,
+                no_new_sources=no_new_sources,
+                processing_errors=processing_errors,
+            ),
+        )
+        model = os.getenv("OPENAI_DAILY_DIGEST_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+        return call_openai_chat(
+            client,
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You synthesize Daily Digest artifacts from Episode Analysis inputs. Use only the provided content.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+            cost_tracker=cost_tracker,
+        ).strip()
+    except Exception as exc:
+        reason = sanitize_error(exc)
+        if run_logger:
+            run_logger.log("digest", "daily digest model synthesis failed; using local fallback", error=reason)
+        fallback = build_local_daily_digest(
+            target,
+            episode_summaries,
+            cost_tracker=cost_tracker,
             checked_sources=checked_sources,
             no_new_sources=no_new_sources,
             processing_errors=processing_errors,
-        ),
-    )
-    model = os.getenv("OPENAI_DAILY_DIGEST_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
-    return call_openai_chat(
-        client,
-        model=model,
-        messages=[
-            {
-                "role": "system",
-                "content": "You synthesize Daily Digest artifacts from Episode Analysis inputs. Use only the provided content.",
-            },
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.2,
-        cost_tracker=cost_tracker,
-    ).strip()
+        )
+        return (
+            f"# Daily Digest fallback used - {target.isoformat()}\n\n"
+            "Model-generated Daily Digest synthesis failed, so this artifact was assembled locally from "
+            f"Episode Analyses.\n\nFailure reason: {reason}\n\n"
+            f"{fallback}"
+        ).strip()
 
 
 def build_local_daily_digest(
@@ -1885,6 +1905,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 checked_sources=checked_sources,
                 no_new_sources=no_new_sources,
                 processing_errors=processing_errors,
+                run_logger=run_logger,
             )
         else:
             digest = build_daily_digest(
@@ -1895,6 +1916,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 checked_sources=checked_sources,
                 no_new_sources=no_new_sources,
                 processing_errors=processing_errors,
+                run_logger=run_logger,
             )
         if processing_errors and "## 失敗需人工確認" not in digest:
             digest += "\n\n## 失敗需人工確認\n" + "\n".join(f"- {error.format()}" for error in processing_errors)

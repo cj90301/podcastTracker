@@ -247,6 +247,38 @@ def test_build_daily_digest_uses_daily_digest_prompt_for_model_synthesis(monkeyp
     assert "analysis two" in prompt
 
 
+def test_build_daily_digest_falls_back_to_local_digest_when_model_synthesis_fails(monkeypatch):
+    episode = sample_episode("Feed A", "Episode 1", "guid-1", "2026-06-17")
+    logged = {}
+
+    class FakeRunLogger:
+        def log(self, stage, message, **fields):
+            logged["stage"] = stage
+            logged["message"] = message
+            logged["fields"] = fields
+
+    def fail_chat(*args, **kwargs):
+        raise RuntimeError("model exploded")
+
+    monkeypatch.setattr(pd, "call_openai_chat", fail_chat)
+
+    digest = pd.build_daily_digest(
+        object(),
+        episode.pub_dt.date(),
+        [(episode, "episode analysis text")],
+        checked_sources=["Feed A"],
+        run_logger=FakeRunLogger(),
+    )
+
+    assert "Daily Digest fallback used" in digest
+    assert "Model-generated Daily Digest synthesis failed" in digest
+    assert "model exploded" in digest
+    assert "episode analysis text" in digest
+    assert logged["stage"] == "digest"
+    assert "using local fallback" in logged["message"]
+    assert logged["fields"]["error"] == "model exploded"
+
+
 class FakeCostTracker:
     def __init__(self, total: float = 0.0) -> None:
         self.total = total
