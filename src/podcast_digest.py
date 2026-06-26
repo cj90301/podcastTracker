@@ -193,6 +193,26 @@ def env_float(name: str, default: str) -> float:
         raise RuntimeError(f"{name} must be a number, got: {value}") from exc
 
 
+def create_openai_client():
+    try:
+        from openai import OpenAI
+    except ModuleNotFoundError as exc:
+        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
+
+    if os.getenv("OPENAI_FORCE_TLS12", "false").lower() != "true":
+        return OpenAI()
+
+    import ssl
+
+    import httpx
+
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    http_client = httpx.Client(verify=context, timeout=20.0)
+    return OpenAI(http_client=http_client, max_retries=1)
+
+
 def decode_properties_value(value: str) -> str:
     decoded: list[str] = []
     index = 0
@@ -603,12 +623,7 @@ def analyze_audio_command(args: argparse.Namespace) -> int:
     if not audio_path.exists():
         raise RuntimeError(f"Audio file not found: {audio_path}")
 
-    try:
-        from openai import OpenAI
-    except ModuleNotFoundError as exc:
-        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
-
-    client = OpenAI()
+    client = create_openai_client()
     max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
     cost_tracker = CostTracker()
     transcript = transcribe_audio_file(client, audio_path, max_mb=max_mb, cost_tracker=cost_tracker)
@@ -783,11 +798,6 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
     if not args.source_name:
         raise RuntimeError("--latest-only requires --source-name.")
 
-    try:
-        from openai import OpenAI
-    except ModuleNotFoundError as exc:
-        raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
-
     sources = find_sources(config, args.source_name)
     run_logger = create_run_logger(datetime.now(tz).date())
     with contextlib.closing(run_logger):
@@ -799,7 +809,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             if not episode.audio_url:
                 raise RuntimeError(f"Latest episode has no audio URL: {episode.title}")
 
-            client = OpenAI()
+            client = create_openai_client()
             max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
             bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
             slug = episode_slug(episode)
@@ -1381,12 +1391,8 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
     model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
 
     def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
-        try:
-            from openai import OpenAI
-        except ModuleNotFoundError as exc:
-            raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
         return call_openai_chat(
-            OpenAI(),
+            create_openai_client(),
             model=model,
             messages=messages,
             temperature=temperature,
@@ -1485,11 +1491,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 0
 
         if pending:
-            try:
-                from openai import OpenAI
-            except ModuleNotFoundError as exc:
-                raise RuntimeError("openai is not installed. Run: python -m pip install -r requirements.txt") from exc
-            client = OpenAI()
+            client = create_openai_client()
         else:
             client = None
         cost_tracker = CostTracker()
