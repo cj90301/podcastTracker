@@ -98,7 +98,7 @@ class CostTracker:
             }
         )
 
-    def add_chat(self, *, model: str, usage) -> None:
+    def add_chat(self, *, model: str, usage, purpose: str = "chat") -> None:
         input_tokens = getattr(usage, "prompt_tokens", None) if usage else None
         output_tokens = getattr(usage, "completion_tokens", None) if usage else None
         total_tokens = getattr(usage, "total_tokens", None) if usage else None
@@ -113,6 +113,7 @@ class CostTracker:
         self.chat_calls.append(
             {
                 "model": model,
+                "purpose": purpose,
                 "prompt_tokens": input_tokens,
                 "completion_tokens": output_tokens,
                 "total_tokens": total_tokens,
@@ -127,10 +128,17 @@ class CostTracker:
             item["estimated_usd"] or 0 for item in self.transcriptions
         )
         chat_total = sum(item["estimated_usd"] or 0 for item in self.chat_calls)
+        chat_totals_by_purpose: dict[str, float] = {}
+        for item in self.chat_calls:
+            purpose = item.get("purpose") or "chat"
+            chat_totals_by_purpose[purpose] = chat_totals_by_purpose.get(purpose, 0.0) + (item["estimated_usd"] or 0)
         return {
             "transcription_estimated_usd": round(transcription_total, 6),
             "chat_estimated_usd": round(chat_total, 6),
             "total_estimated_usd": round(transcription_total + chat_total, 6),
+            "chat_estimated_usd_by_purpose": {
+                purpose: round(total, 6) for purpose, total in sorted(chat_totals_by_purpose.items())
+            },
             "transcriptions": self.transcriptions,
             "chat_calls": self.chat_calls,
             "pricing": {
@@ -999,6 +1007,7 @@ def call_openai_chat(
     messages: list[dict],
     temperature: float = 0.2,
     cost_tracker: CostTracker | None = None,
+    purpose: str = "chat",
 ) -> str:
     backend = os.getenv("OPENAI_CHAT_BACKEND", "auto").lower()
     if backend == "powershell":
@@ -1011,7 +1020,7 @@ def call_openai_chat(
             temperature=temperature,
         )
         if cost_tracker:
-            cost_tracker.add_chat(model=model, usage=getattr(response, "usage", None))
+            cost_tracker.add_chat(model=model, usage=getattr(response, "usage", None), purpose=purpose)
         return response.choices[0].message.content or ""
     except Exception as exc:
         if backend == "auto" and "Connection error" in str(exc):
@@ -1041,6 +1050,7 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
         ],
         temperature=0.2,
         cost_tracker=cost_tracker,
+        purpose="episode_analysis",
     )
 
 
@@ -1201,6 +1211,7 @@ def build_daily_digest(
             ],
             temperature=0.2,
             cost_tracker=cost_tracker,
+            purpose="daily_digest",
         ).strip()
     except Exception as exc:
         reason = sanitize_error(exc)

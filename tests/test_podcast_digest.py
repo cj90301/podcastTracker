@@ -214,7 +214,7 @@ def test_build_daily_digest_uses_daily_digest_prompt_for_model_synthesis(monkeyp
     second = sample_episode("Feed B", "Episode 2", "guid-2", "2026-06-17")
     captured = {}
 
-    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None, purpose="chat"):
         captured["client"] = client
         captured["model"] = model
         captured["messages"] = messages
@@ -286,6 +286,26 @@ class FakeCostTracker:
     def summary(self) -> dict:
         return {"total_estimated_usd": self.total}
 
+
+def test_cost_tracker_groups_chat_cost_by_purpose(monkeypatch):
+    monkeypatch.setenv("SUMMARY_INPUT_USD_PER_1M", "1")
+    monkeypatch.setenv("SUMMARY_OUTPUT_USD_PER_1M", "2")
+    tracker = pd.CostTracker()
+    usage = types.SimpleNamespace(prompt_tokens=100, completion_tokens=50, total_tokens=150)
+
+    tracker.add_chat(model="gpt-test", usage=usage, purpose="episode_analysis")
+    tracker.add_chat(model="gpt-test", usage=usage, purpose="daily_digest")
+
+    summary = tracker.summary()
+
+    assert summary["chat_calls"][0]["purpose"] == "episode_analysis"
+    assert summary["chat_calls"][1]["purpose"] == "daily_digest"
+    assert summary["chat_estimated_usd_by_purpose"] == {
+        "daily_digest": 0.0002,
+        "episode_analysis": 0.0002,
+    }
+    assert summary["chat_estimated_usd"] == 0.0004
+    assert summary["total_estimated_usd"] == 0.0004
 
 def radar_summary(topic: str, stance: str, company: str, macro: str = "降息") -> str:
     return (
@@ -364,7 +384,7 @@ def test_build_daily_digest_empty_day_lists_checked_sources():
 def test_summarize_episode_prompt_uses_investment_note_framework(monkeypatch):
     captured = {}
 
-    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None, purpose="chat"):
         captured["prompt"] = messages[1]["content"]
         return "analysis"
 
