@@ -442,6 +442,48 @@ def test_daily_flow_summarizes_each_episode_independently(isolated_paths, fake_o
     assert "summary for Episode 2 from guid-2" in daily_prompt["content"]
 
 
+def test_daily_flow_records_model_generated_digest_costs_without_dry_run_state(
+    isolated_paths, fake_openai, monkeypatch
+):
+    first = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    second = sample_episode("Good Feed", "Episode 2", "guid-2", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    call_purposes = []
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [first, second])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: ep.title)
+
+    def fake_chat(client, model, messages, temperature=0.2, cost_tracker=None, purpose="chat"):
+        call_purposes.append(purpose)
+        if cost_tracker:
+            cost_tracker.add_chat(
+                model=model,
+                usage=types.SimpleNamespace(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+                purpose=purpose,
+            )
+        if purpose == "daily_digest":
+            return "# Model Daily Digest\n\nfinal digest"
+        return f"analysis from {messages[1]['content'][:20]}"
+
+    monkeypatch.setattr(pd, "call_openai_chat", fake_chat)
+
+    result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
+
+    digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
+    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
+    assert result == 0
+    assert call_purposes == ["episode_analysis", "episode_analysis", "daily_digest"]
+    assert "final digest" in digest
+    assert cost["costs"]["chat_estimated_usd_by_purpose"] == {
+        "daily_digest": 0.000045,
+        "episode_analysis": 0.00009,
+    }
+    assert [call["purpose"] for call in cost["costs"]["chat_calls"]] == call_purposes
+    assert not pd.STATE_PATH.exists()
+    assert not pd.ANALYSIS_DB_PATH.exists()
+
+
 def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
