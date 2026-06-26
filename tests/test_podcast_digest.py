@@ -867,6 +867,7 @@ def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monke
     monkeypatch.setattr(pd, "DATA_DIR", data_dir)
     monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
     monkeypatch.setattr(pd, "SYNTHESIS_OUTPUT_DIR", data_dir / "synthesis_reports")
+    monkeypatch.setattr(pd, "LOG_DIR", data_dir / "logs")
     monkeypatch.setitem(sys.modules, "openai", None)
     monkeypatch.setattr(
         sys,
@@ -890,6 +891,69 @@ def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monke
     assert reports[0].status == "empty"
     assert reports[0].input_analysis_count == 0
     assert reports[0].output_path.exists()
+
+
+def test_scheduled_synthesis_dry_run_does_not_create_db_or_send_email(isolated_paths, monkeypatch, capsys):
+    sent = {"called": False}
+    args = argparse.Namespace(
+        config=Path("config/sources.json"),
+        dry_run=True,
+        send_email=True,
+        synthesis_generated_at="2026-06-22T08:00:00+08:00",
+        synthesis_period_start=None,
+        synthesis_period_end=None,
+        synthesis_report_type=None,
+    )
+
+    monkeypatch.setattr(pd, "create_openai_client", lambda: (_ for _ in ()).throw(AssertionError("no model call")))
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: sent.update(called=True))
+
+    result = pd.run_synthesis_command(args, ZoneInfo("Asia/Taipei"))
+
+    out = capsys.readouterr().out
+    assert result == 0
+    assert "--- DRY RUN SCHEDULED SYNTHESIS ---" in out
+    assert "Input Analysis Count: 0" in out
+    assert "--- DRY RUN SYNTHESIS EMAIL PREVIEW ---" in out
+    assert sent["called"] is False
+    assert not pd.ANALYSIS_DB_PATH.exists()
+    log_files = list(pd.LOG_DIR.glob("*scheduled-synthesis-monday*.log"))
+    assert len(log_files) == 1
+    log_text = log_files[0].read_text(encoding="utf-8")
+    assert "run_type=scheduled_synthesis" in log_text
+    assert "scheduled synthesis dry run completed" in log_text
+
+
+def test_scheduled_synthesis_send_email_delivers_empty_report(isolated_paths, monkeypatch):
+    sent = {}
+    config_path = isolated_paths / "sources.json"
+    config_path.write_text(json.dumps(sample_config(), ensure_ascii=False), encoding="utf-8")
+    args = argparse.Namespace(
+        config=config_path,
+        dry_run=False,
+        send_email=True,
+        synthesis_generated_at="2026-06-22T08:00:00+08:00",
+        synthesis_period_start=None,
+        synthesis_period_end=None,
+        synthesis_report_type=None,
+    )
+
+    monkeypatch.setitem(sys.modules, "openai", None)
+    monkeypatch.setattr(
+        pd,
+        "send_email",
+        lambda config, subject, body: sent.update({"subject": subject, "body": body}),
+    )
+
+    result = pd.run_synthesis_command(args, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert sent["subject"] == "週一 Podcast 綜整 2026-06-18 至 2026-06-21"
+    assert "本期沒有可綜整的逐集分析" in sent["body"]
+    reports = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH).list_synthesis_reports()
+    assert reports[0].status == "empty"
+    log_text = next(pd.LOG_DIR.glob("*scheduled-synthesis-monday*.log")).read_text(encoding="utf-8")
+    assert "scheduled synthesis email delivered" in log_text
 
 
 def test_synthesis_period_from_args_accepts_explicit_period():
@@ -958,6 +1022,7 @@ def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, 
     assert "[compression] compressing audio" in log_text
     assert "[compression] audio compressed" in log_text
     assert "[transcription] transcribing episode" in log_text
+    assert "run_type=daily_radar" in log_text
 
 
 def test_episode_without_audio_uses_description_only_summary(isolated_paths, fake_openai, monkeypatch):

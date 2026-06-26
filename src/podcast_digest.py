@@ -30,6 +30,7 @@ from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
 from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_period
+from synthesis_reports import build_email_subject as build_synthesis_email_subject
 from synthesis_reports import extract_mentions_with_model, generate_scheduled_synthesis_report
 from text_utils import normalize_text
 
@@ -1460,9 +1461,10 @@ def send_telegram_file(file_path: Path, caption: str = "") -> None:
         raise RuntimeError(description)
 
 
-def create_run_logger(target: date) -> RunLogger:
+def create_run_logger(target: date, run_kind: str = "run") -> RunLogger:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return RunLogger(LOG_DIR / f"{target.isoformat()}-{timestamp}.log")
+    safe_kind = re.sub(r"[^A-Za-z0-9_.-]+", "-", run_kind).strip("-") or "run"
+    return RunLogger(LOG_DIR / f"{target.isoformat()}-{safe_kind}-{timestamp}.log")
 
 
 def parse_args() -> argparse.Namespace:
@@ -1523,46 +1525,111 @@ def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> Synthe
 def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
     period = synthesis_period_from_args(args, tz)
     store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
-    cost_tracker = CostTracker()
-    prompts = load_prompt_templates()
-    model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
-
-    def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
-        return call_openai_chat(
-            create_openai_client(),
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            cost_tracker=cost_tracker,
+    run_logger = create_run_logger(period.generated_at.date(), f"scheduled-synthesis-{period.report_type}")
+    try:
+        run_logger.log(
+            "start",
+            "scheduled synthesis run started",
+            run_type="scheduled_synthesis",
+            report_type=period.report_type,
+            period_start=period.period_start.isoformat(),
+            period_end=period.period_end.isoformat(),
+            generated_at=period.generated_at.isoformat(),
+            dry_run=args.dry_run,
+            send_email=args.send_email,
         )
+        if args.dry_run:
+            analyses = (
+                store.list_episode_analyses(
+                    period_start=period.period_start,
+                    period_end=period.period_end,
+                    generated_at=period.generated_at,
+                )
+                if ANALYSIS_DB_PATH.exists()
+                else []
+            )
+            subject = build_synthesis_email_subject(period)
+            print("\n--- DRY RUN SCHEDULED SYNTHESIS ---\n")
+            print(f"Report Type: {period.report_type}")
+            print(f"Period: {period.period_start.isoformat()} to {period.period_end.isoformat()}")
+            print(f"Generated At: {period.generated_at.isoformat()}")
+            print(f"Input Analysis Count: {len(analyses)}")
+            if args.send_email:
+                print("\n--- DRY RUN SYNTHESIS EMAIL PREVIEW ---\n")
+                recipient_configured = bool(load_json(args.config, default={}).get("email", {}).get("recipient"))
+                print(f"Recipient Configured: {recipient_configured}")
+                print(f"Subject: {subject}")
+                print("Body: scheduled synthesis report would be generated and sent in a non-dry-run.")
+            print(f"Run log written to {run_logger.path}")
+            run_logger.log(
+                "finish",
+                "scheduled synthesis dry run completed",
+                input_analysis_count=len(analyses),
+            )
+            return 0
 
-    def mention_extractor(*, analyses, website_markdown):
-        return extract_mentions_with_model(
+        cost_tracker = CostTracker()
+        prompts = load_prompt_templates()
+        model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+
+        def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
+            return call_openai_chat(
+                create_openai_client(),
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                cost_tracker=cost_tracker,
+            )
+
+        def mention_extractor(*, analyses, website_markdown):
+            return extract_mentions_with_model(
+                client=None,
+                chat=synthesis_chat,
+                model=model,
+                analyses=analyses,
+                website_markdown=website_markdown,
+                cost_tracker=cost_tracker,
+            )
+
+        result = generate_scheduled_synthesis_report(
             client=None,
+            store=store,
+            period=period,
+            output_dir=SYNTHESIS_OUTPUT_DIR,
+            prompts=prompts,
             chat=synthesis_chat,
             model=model,
-            analyses=analyses,
-            website_markdown=website_markdown,
             cost_tracker=cost_tracker,
+            mention_extractor=mention_extractor,
         )
-
-    result = generate_scheduled_synthesis_report(
-        client=None,
-        store=store,
-        period=period,
-        output_dir=SYNTHESIS_OUTPUT_DIR,
-        prompts=prompts,
-        chat=synthesis_chat,
-        model=model,
-        cost_tracker=cost_tracker,
-        mention_extractor=mention_extractor,
-    )
-    print(
-        "Synthesis report written: "
-        f"status={result.status} id={result.report_id} "
-        f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
-    )
-    return 0
+        run_logger.log(
+            "synthesis",
+            "scheduled synthesis report generated",
+            status=result.status,
+            report_id=result.report_id,
+            input_analysis_count=result.input_analysis_count,
+            output_path=result.output_path,
+        )
+        if args.send_email:
+            config = load_json(args.config, default={})
+            run_logger.log("email", "sending scheduled synthesis email", recipient_configured=True)
+            try:
+                send_email(config, result.email_subject, result.email_markdown)
+            except Exception as exc:
+                run_logger.log("email", "scheduled synthesis email delivery failed", error=sanitize_error(exc))
+                raise
+            run_logger.log("email", "scheduled synthesis email delivered")
+            print(f"Synthesis email sent to {config['email']['recipient']}")
+        print(
+            "Synthesis report written: "
+            f"status={result.status} id={result.report_id} "
+            f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
+        )
+        print(f"Run log written to {run_logger.path}")
+        run_logger.log("finish", "scheduled synthesis run completed", status=result.status)
+        return 0
+    finally:
+        run_logger.close()
 
 
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
@@ -1578,9 +1645,16 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
     output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
     cost_path = COST_DIR / f"{target.isoformat()}.json"
 
-    run_logger = create_run_logger(target)
+    run_logger = create_run_logger(target, "daily-radar")
     with contextlib.closing(run_logger):
-        run_logger.log("start", "daily digest run started", target_date=target.isoformat(), dry_run=args.dry_run)
+        run_logger.log(
+            "start",
+            "daily digest run started",
+            run_type="daily_radar",
+            target_date=target.isoformat(),
+            dry_run=args.dry_run,
+            send_email=args.send_email,
+        )
         state = load_json(STATE_PATH, default={"processed": {}})
         processed = state.setdefault("processed", {})
 
@@ -1804,10 +1878,11 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 0
 
         if args.send_email:
-            run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
+            run_logger.log("email", "sending daily radar email", recipient_configured=True)
             try:
                 send_email(config, subject, digest)
             except Exception:
+                run_logger.log("email", "daily radar email delivery failed")
                 EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
                     digest_date=target.isoformat(),
                     email_status="failed",

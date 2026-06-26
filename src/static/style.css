@@ -79,6 +79,13 @@ dd { margin: 2px 0 0; overflow-wrap: anywhere; }
   font-size: 13px;
   margin-top: 4px;
 }
+.compact-list li {
+  margin-bottom: 6px;
+  padding: 10px;
+}
+.item-list p, .reference-list p {
+  margin: 8px 0 0;
+}
 .content {
   overflow-wrap: anywhere;
 }

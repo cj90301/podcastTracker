@@ -150,7 +150,7 @@ AUDIO_BITRATE=48k
 AUDIO_SAMPLE_RATE=16000
 ```
 
-## Windows 每晚 21:30 排程
+## Windows 排程
 
 用內建腳本註冊工作排程器：
 
@@ -158,15 +158,41 @@ AUDIO_SAMPLE_RATE=16000
 .\scripts\Register-PodcastDigestTask.ps1
 ```
 
-或手動建立：
+預設會建立兩個互不混用的工作：
 
-- 觸發程序：每天 21:30
+- `Podcast Finance Digest Daily Radar`：每天 07:00 執行 daily radar 並寄信。
+- `Podcast Finance Digest Synthesis Reports`：每週一、四 08:00 產生題材熱度與共識報告並寄信。
+
+只註冊其中一條流程：
+
+```powershell
+.\scripts\Register-PodcastDigestTask.ps1 -Mode Daily
+.\scripts\Register-PodcastDigestTask.ps1 -Mode Synthesis
+```
+
+或手動建立 daily radar：
+
+- 觸發程序：每天 07:00
 - 動作：啟動程式
 - 程式或指令碼：`.\.venv\Scripts\python.exe`
-- 新增引數：`.\src\podcast_digest.py`
+- 新增引數：`.\src\podcast_digest.py --send-email`
+- 起始位置：專案根目錄
+
+手動建立 Monday/Thursday synthesis report：
+
+- 觸發程序：每週一、四 08:00
+- 動作：啟動程式
+- 程式或指令碼：`.\.venv\Scripts\python.exe`
+- 新增引數：`.\src\podcast_digest.py --generate-synthesis scheduled --send-email`
 - 起始位置：專案根目錄
 
 建議優先使用腳本註冊排程；腳本會自動以目前專案根目錄組出 Python 路徑、程式路徑與 working directory。
+
+排程驗證 checklist 見：
+
+```text
+docs\scheduled-delivery-validation.md
+```
 
 ## 成本控制
 

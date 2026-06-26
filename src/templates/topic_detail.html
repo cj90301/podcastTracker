@@ -4,6 +4,59 @@
 <section class="page-header">
   <h1>{{ topic.display_name }}</h1>
 </section>
+
+<dl class="meta-grid">
+  <div><dt>Sources</dt><dd>{{ topic.source_count }}</dd></div>
+  <div><dt>Episodes</dt><dd>{{ topic.episode_count }}</dd></div>
+  <div><dt>Signals</dt><dd>{{ topic.signal_count if topic.signal_count is defined else 0 }}</dd></div>
+  <div><dt>Reports</dt><dd>{{ topic.report_count if topic.report_count is defined else 0 }}</dd></div>
+</dl>
+
+<section class="columns">
+  <div class="summary">
+    <h2>語氣分布</h2>
+    <ul class="item-list compact-list">
+    {% for stance, count in topic.stance_distribution.items() %}
+      <li>{{ stance }}<span>{{ count }} signals</span></li>
+    {% else %}
+      <li class="muted">尚無語氣資料</li>
+    {% endfor %}
+    </ul>
+  </div>
+  <div class="summary">
+    <h2>提及歷史</h2>
+    <ul class="item-list compact-list">
+    {% for item in topic.history %}
+      <li>{{ item.date }}<span>{{ item.count }} signals</span></li>
+    {% else %}
+      <li class="muted">尚無 signal history</li>
+    {% endfor %}
+    </ul>
+  </div>
+</section>
+
+<section class="summary">
+  <h2>相關 Signal</h2>
+  <p><strong>公司：</strong>{{ topic.related_companies | join(", ") if topic.related_companies else "未記錄" }}</p>
+  <p><strong>產業：</strong>{{ topic.industries | join(", ") if topic.industries else "未記錄" }}</p>
+  <p><strong>宏觀關鍵字：</strong>{{ topic.macro_keywords | join(", ") if topic.macro_keywords else "未記錄" }}</p>
+</section>
+
+<section>
+  <h2>單集 Radar Signals</h2>
+  <ul class="reference-list">
+  {% for ref in topic.signal_source_references %}
+    <li>
+      <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
+      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }}{% if ref.stance %} · {{ ref.stance }}{% endif %}</span>
+      <p>{{ ref.evidence_snippet or ref.context }}</p>
+    </li>
+  {% else %}
+    <li class="muted">尚無單集 radar signal</li>
+  {% endfor %}
+  </ul>
+</section>
+
 {% set company = topic %}
 {% include "_source_references.html" with context %}
 {% endblock %}
