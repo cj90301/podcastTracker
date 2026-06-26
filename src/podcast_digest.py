@@ -1118,8 +1118,91 @@ def summarize_episode_for_digest(
     )
 
 
+def build_daily_digest_input(
+    *,
+    target: date,
+    episode_summaries: list[tuple[Episode, str]],
+    checked_sources: list[str] | None = None,
+    no_new_sources: list[str] | None = None,
+    processing_errors: list[ProcessingError] | None = None,
+) -> str:
+    checked_sources = checked_sources or []
+    no_new_sources = no_new_sources or []
+    processing_errors = processing_errors or []
+    sections = [f"Daily Digest target date: {target.isoformat()}"]
+    if checked_sources:
+        sections.extend(["", "Checked Podcast Sources:", *[f"- {source}" for source in checked_sources]])
+    if no_new_sources:
+        sections.extend(["", "Podcast Sources with no new episodes:", *[f"- {source}" for source in no_new_sources]])
+    if processing_errors:
+        sections.extend(["", "Processing errors:", *[f"- {error.format()}" for error in processing_errors]])
+    if episode_summaries:
+        sections.extend(["", "Episode Analyses:"])
+        for index, (episode, summary) in enumerate(episode_summaries, start=1):
+            sections.extend(
+                [
+                    "",
+                    f"## Episode Analysis {index}",
+                    f"Podcast Source: {episode.source_name}",
+                    f"Episode: {episode.title}",
+                    f"Published At: {episode.pub_dt.isoformat()}",
+                    f"Episode Link: {episode.link or 'unavailable'}",
+                    "",
+                    summary.strip(),
+                ]
+            )
+    else:
+        sections.extend(["", "Episode Analyses:", "- none"])
+    return "\n".join(sections).rstrip()
+
+
 def build_daily_digest(
     client,
+    target: date,
+    episode_summaries: list[tuple[Episode, str]],
+    cost_tracker: CostTracker | None = None,
+    checked_sources: list[str] | None = None,
+    no_new_sources: list[str] | None = None,
+    processing_errors: list[ProcessingError] | None = None,
+) -> str:
+    if not episode_summaries:
+        return build_local_daily_digest(
+            target,
+            episode_summaries,
+            cost_tracker=cost_tracker,
+            checked_sources=checked_sources,
+            no_new_sources=no_new_sources,
+            processing_errors=processing_errors,
+        )
+
+    prompt = render_prompt_template(
+        "daily_digest_prompt",
+        target_iso=target.isoformat(),
+        joined=build_daily_digest_input(
+            target=target,
+            episode_summaries=episode_summaries,
+            checked_sources=checked_sources,
+            no_new_sources=no_new_sources,
+            processing_errors=processing_errors,
+        ),
+    )
+    model = os.getenv("OPENAI_DAILY_DIGEST_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+    return call_openai_chat(
+        client,
+        model=model,
+        messages=[
+            {
+                "role": "system",
+                "content": "You synthesize Daily Digest artifacts from Episode Analysis inputs. Use only the provided content.",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.2,
+        cost_tracker=cost_tracker,
+    ).strip()
+
+
+def build_local_daily_digest(
     target: date,
     episode_summaries: list[tuple[Episode, str]],
     cost_tracker: CostTracker | None = None,

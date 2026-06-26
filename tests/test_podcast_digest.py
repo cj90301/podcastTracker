@@ -178,8 +178,7 @@ def test_build_daily_digest_always_appends_episode_links(monkeypatch):
     linked = sample_episode("Good Feed", "Linked Episode", "guid-1", "2026-06-17", link="https://example.test/linked")
     unlinked = sample_episode("Good Feed", "No Link Episode", "guid-2", "2026-06-17", link="")
 
-    digest = pd.build_daily_digest(
-        object(),
+    digest = pd.build_local_daily_digest(
         linked.pub_dt.date(),
         [(linked, "summary 1"), (unlinked, "summary 2")],
     )
@@ -198,8 +197,7 @@ def test_build_daily_digest_preserves_each_episode_summary_without_combining(mon
 
     monkeypatch.setattr(pd, "call_openai_chat", fail_if_called)
 
-    digest = pd.build_daily_digest(
-        object(),
+    digest = pd.build_local_daily_digest(
         first.pub_dt.date(),
         [(first, "summary for episode 1"), (second, "summary for episode 2")],
     )
@@ -209,6 +207,44 @@ def test_build_daily_digest_preserves_each_episode_summary_without_combining(mon
     assert "### Good Feed - Episode 2" in digest
     assert "summary for episode 2" in digest
     assert digest.index("summary for episode 1") < digest.index("summary for episode 2")
+
+
+def test_build_daily_digest_uses_daily_digest_prompt_for_model_synthesis(monkeypatch):
+    first = sample_episode("Feed A", "Episode 1", "guid-1", "2026-06-17")
+    second = sample_episode("Feed B", "Episode 2", "guid-2", "2026-06-17")
+    captured = {}
+
+    def fake_call_openai_chat(client, model, messages, temperature=0.2, cost_tracker=None):
+        captured["client"] = client
+        captured["model"] = model
+        captured["messages"] = messages
+        captured["temperature"] = temperature
+        return "# Model Daily Digest"
+
+    monkeypatch.setenv("OPENAI_DAILY_DIGEST_MODEL", "gpt-digest")
+    monkeypatch.setattr(pd, "call_openai_chat", fake_call_openai_chat)
+
+    digest = pd.build_daily_digest(
+        "client",
+        first.pub_dt.date(),
+        [(first, "analysis one"), (second, "analysis two")],
+        checked_sources=["Feed A", "Feed B"],
+        no_new_sources=["Feed C"],
+    )
+
+    assert digest == "# Model Daily Digest"
+    assert captured["client"] == "client"
+    assert captured["model"] == "gpt-digest"
+    assert captured["temperature"] == 0.2
+    assert captured["messages"][0]["role"] == "system"
+    prompt = captured["messages"][1]["content"]
+    assert "2026-06-17" in prompt
+    assert "Feed A" in prompt
+    assert "Episode 1" in prompt
+    assert "analysis one" in prompt
+    assert "Feed B" in prompt
+    assert "Episode 2" in prompt
+    assert "analysis two" in prompt
 
 
 class FakeCostTracker:
@@ -236,8 +272,7 @@ def test_build_daily_digest_opens_with_kol_consensus_radar(monkeypatch):
     second = sample_episode("Feed B", "AI Bear", "guid-2", "2026-06-17")
     third = sample_episode("Feed C", "Power", "guid-3", "2026-06-17")
 
-    digest = pd.build_daily_digest(
-        object(),
+    digest = pd.build_local_daily_digest(
         first.pub_dt.date(),
         [
             (first, radar_summary("AI 伺服器", "偏多", "台積電")),
@@ -264,8 +299,7 @@ def test_build_daily_digest_includes_empty_partial_failure_and_warnings(monkeypa
     monkeypatch.setenv("COST_WARNING_USD", "0.01")
     episode = sample_episode("Feed A", "AI Bull", "guid-1", "2026-06-17")
 
-    digest = pd.build_daily_digest(
-        object(),
+    digest = pd.build_local_daily_digest(
         episode.pub_dt.date(),
         [(episode, radar_summary("AI 伺服器", "偏多", "台積電"))],
         cost_tracker=FakeCostTracker(0.02),
@@ -282,8 +316,7 @@ def test_build_daily_digest_includes_empty_partial_failure_and_warnings(monkeypa
 
 
 def test_build_daily_digest_empty_day_lists_checked_sources():
-    digest = pd.build_daily_digest(
-        object(),
+    digest = pd.build_local_daily_digest(
         datetime.fromisoformat("2026-06-17T08:00:00+08:00").date(),
         [],
         checked_sources=["Feed A", "Feed B"],
@@ -330,6 +363,7 @@ def test_daily_flow_summarizes_each_episode_independently(isolated_paths, fake_o
     config = sample_config()
     config["sources"] = [config["sources"][0]]
     summarized: list[str] = []
+    daily_prompt = {}
 
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [first, second])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: ep.guid)
@@ -340,15 +374,20 @@ def test_daily_flow_summarizes_each_episode_independently(isolated_paths, fake_o
 
     monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
 
+    def daily_digest_chat(*args, **kwargs):
+        daily_prompt["content"] = kwargs["messages"][1]["content"] if "messages" in kwargs else args[2][1]["content"]
+        return "# Digest\n\nmodel daily digest"
+
+    monkeypatch.setattr(pd, "call_openai_chat", daily_digest_chat)
+
     result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
 
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
     assert result == 0
     assert summarized == ["guid-1", "guid-2"]
-    assert "### Good Feed - Episode 1" in digest
-    assert "summary for Episode 1 from guid-1" in digest
-    assert "### Good Feed - Episode 2" in digest
-    assert "summary for Episode 2 from guid-2" in digest
+    assert "model daily digest" in digest
+    assert "summary for Episode 1 from guid-1" in daily_prompt["content"]
+    assert "summary for Episode 2 from guid-2" in daily_prompt["content"]
 
 
 def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_openai, monkeypatch):
@@ -386,6 +425,7 @@ def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_stat
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: radar_summary("AI 伺服器", "偏多", "台積電"))
+    monkeypatch.setattr(pd, "call_openai_chat", lambda *args, **kwargs: "# Digest\n\n## KOL 共識雷達")
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: sent.update(called=True))
 
     result = pd.run_daily_digest(sample_args(dry_run=True, send_email=True), sample_config(), ZoneInfo("Asia/Taipei"))
