@@ -394,7 +394,7 @@ def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_stat
     assert result == 0
     assert "--- DRY RUN EMAIL PREVIEW ---" in out
     assert "Recipient: reader@example.test" in out
-    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-17" in out
+    assert "Subject: 財經Podcast追蹤器 2026-06-17" in out
     assert "Body:" in out
     assert "## KOL 共識雷達" in out
     assert sent["called"] is False
@@ -418,7 +418,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] KOL Consensus Radar 2026-06-17"
+    assert sent["subject"] == "財經Podcast追蹤器 2026-06-17"
     assert "## KOL 共識雷達" in sent["body"]
     assert "成功分析 0 集" in sent["body"]
     assert "## 無新集數" in sent["body"]
@@ -437,7 +437,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert digest_row[0] == "2026-06-17"
     assert json.loads(digest_row[1]) == ["Good Feed", "Bad Feed"]
     assert json.loads(digest_row[2]) == ["Good Feed", "Bad Feed"]
-    assert digest_row[3] == "[Podcast] KOL Consensus Radar 2026-06-17"
+    assert digest_row[3] == "財經Podcast追蹤器 2026-06-17"
     assert digest_row[4] == "delivered"
     assert item_count == 0
 
@@ -647,7 +647,7 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
     assert digest_row[5].endswith("2026-06-17.txt")
     assert digest_row[6].endswith("2026-06-17.json")
     assert json.loads(digest_row[7])["episodes_summarized"] == 1
-    assert digest_row[8] == "[Podcast] KOL Consensus Radar 2026-06-17"
+    assert digest_row[8] == "財經Podcast追蹤器 2026-06-17"
     assert digest_row[9] == "not_requested"
     assert len(digest_item_rows) == 1
 
@@ -688,7 +688,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] KOL Consensus Radar 2026-06-17"
+    assert sent["subject"] == "財經Podcast追蹤器 2026-06-17"
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
     entry = state["processed"]["Good Feed:guid-1"]
     assert entry["summary_source"] == "transcript"
@@ -1243,7 +1243,10 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
     config = sample_config()
     config["sources"] = [config["sources"][0]]
+    source_names_path = isolated_paths / "source_english_names.json"
+    source_names_path.write_text(json.dumps({"Good Feed": "good-feed"}, ensure_ascii=False), encoding="utf-8")
 
+    monkeypatch.setattr(pd, "SOURCE_ENGLISH_NAMES_PATH", source_names_path)
     monkeypatch.setattr(pd, "latest_episode", lambda source, tz: episode)
     monkeypatch.setattr(pd, "download_audio", lambda url, target: target.write_bytes(b"audio") or target)
     monkeypatch.setattr(pd, "compress_audio", lambda input_path, output_path: output_path.write_bytes(b"compressed") or output_path)
@@ -1273,7 +1276,8 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     assert (pd.AUDIO_DIR / f"{slug}.mp3").read_bytes() == b"audio"
     assert (pd.COMPRESSED_AUDIO_DIR / f"{slug}-mono-{pd.DEFAULT_AUDIO_BITRATE}.mp3").read_bytes() == b"compressed"
     assert (pd.TRANSCRIPT_DIR / f"{slug}-transcript.txt").read_text(encoding="utf-8") == "transcript"
-    analysis_path = pd.OUTPUT_DIR / f"{slug}-analysis.txt"
+    analysis_stem = pd.episode_analysis_filename_stem(episode)
+    analysis_path = pd.OUTPUT_DIR / f"{analysis_stem}-analysis.txt"
     assert "AI server demand" in analysis_path.read_text(encoding="utf-8")
     assert (pd.COST_DIR / f"{slug}-cost.json").exists()
     log_files = list(pd.LOG_DIR.glob("*.log"))
@@ -1296,9 +1300,15 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     assert "AI server demand" in analysis_row[0]
     assert analysis_row[1] == "transcript"
     assert analysis_row[2] == "2026-06-17"
-    assert analysis_row[3].endswith(f"{slug}-analysis.txt")
+    assert analysis_row[3].endswith(f"{analysis_stem}-analysis.txt")
     assert analysis_row[4].endswith(f"{slug}-cost.json")
     assert analysis_row[5].endswith(f"{slug}-transcript.txt")
     metadata = json.loads(analysis_row[6])
     assert metadata["kol_radar_signals"]["topics"][0]["stance"] == "bullish"
-    assert metadata["single_episode_artifacts"]["analysis_path"].endswith(f"{slug}-analysis.txt")
+    assert metadata["single_episode_artifacts"]["analysis_path"].endswith(f"{analysis_stem}-analysis.txt")
+
+
+def test_episode_analysis_filename_stem_uses_sanitized_source_english_name():
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+
+    assert pd.episode_analysis_filename_stem(episode, {"Good Feed": "Good Feed TW"}) == "good_feed_tw-2026-06-17"

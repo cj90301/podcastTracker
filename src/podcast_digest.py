@@ -36,6 +36,7 @@ from text_utils import normalize_text
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
+SOURCE_ENGLISH_NAMES_PATH = ROOT / "config" / "source_english_names.json"
 PROMPT_YAML_PATH = ROOT / "config" / "analysis_prompts.yaml"
 PROMPT_YAML_EXAMPLE_PATH = ROOT / "config" / "analysis_prompts.yaml.example"
 PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
@@ -776,6 +777,27 @@ def episode_slug(episode: Episode) -> str:
     return safe_filename(f"{episode.source_name}-{episode.title}").lower()
 
 
+def load_source_english_names(path: Path | None = None) -> dict[str, str]:
+    path = path or SOURCE_ENGLISH_NAMES_PATH
+    if not path.exists():
+        return {}
+    payload = load_json(path, {})
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"Source English names config must be a JSON object: {path}")
+    return {str(source): str(english_name) for source, english_name in payload.items()}
+
+
+def source_english_slug(source_name: str, source_names: dict[str, str] | None = None) -> str:
+    if source_names is None:
+        source_names = load_source_english_names()
+    configured_name = source_names.get(source_name, source_name)
+    return safe_filename(configured_name).lower()
+
+
+def episode_analysis_filename_stem(episode: Episode, source_names: dict[str, str] | None = None) -> str:
+    return f"{source_english_slug(episode.source_name, source_names)}-{episode.pub_dt.date().isoformat()}"
+
+
 def write_cost_report(
     path: Path,
     *,
@@ -817,6 +839,8 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
             bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
             slug = episode_slug(episode)
+            source_names = load_source_english_names()
+            analysis_stem = episode_analysis_filename_stem(episode, source_names)
 
             AUDIO_DIR.mkdir(parents=True, exist_ok=True)
             COMPRESSED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
@@ -827,7 +851,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             audio_path = AUDIO_DIR / f"{slug}.mp3"
             compressed_path = COMPRESSED_AUDIO_DIR / f"{slug}-mono-{bitrate}.mp3"
             transcript_path = TRANSCRIPT_DIR / f"{slug}-transcript.txt"
-            analysis_path = OUTPUT_DIR / f"{slug}-analysis.txt"
+            analysis_path = OUTPUT_DIR / f"{analysis_stem}-analysis.txt"
             cost_path = COST_DIR / f"{slug}-cost.json"
 
             print(f"Latest episode: {episode.source_name} - {episode.title}")
@@ -1306,9 +1330,7 @@ def build_email_message(sender: str, recipient: str, subject: str, body: str) ->
 
 
 def build_daily_digest_subject(config: dict, target: date) -> str:
-    prefix = str(config["email"].get("subject_prefix", "[Podcast Digest]"))
-    ascii_prefix = normalize_ascii_text(prefix) or "[Podcast Digest]"
-    return f"{ascii_prefix} KOL Consensus Radar {target.isoformat()}"
+    return f"財經Podcast追蹤器 {target.isoformat()}"
 
 
 def normalize_ascii_text(value: str) -> str:
