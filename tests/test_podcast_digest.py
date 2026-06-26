@@ -394,7 +394,7 @@ def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_stat
     assert result == 0
     assert "--- DRY RUN EMAIL PREVIEW ---" in out
     assert "Recipient: reader@example.test" in out
-    assert "Subject: [Podcast] KOL 共識雷達 2026-06-17" in out
+    assert "Subject: [Podcast] KOL Consensus Radar 2026-06-17" in out
     assert "Body:" in out
     assert "## KOL 共識雷達" in out
     assert sent["called"] is False
@@ -418,7 +418,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert sent["subject"] == "[Podcast] KOL Consensus Radar 2026-06-17"
     assert "## KOL 共識雷達" in sent["body"]
     assert "成功分析 0 集" in sent["body"]
     assert "## 無新集數" in sent["body"]
@@ -437,9 +437,141 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert digest_row[0] == "2026-06-17"
     assert json.loads(digest_row[1]) == ["Good Feed", "Bad Feed"]
     assert json.loads(digest_row[2]) == ["Good Feed", "Bad Feed"]
-    assert digest_row[3] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert digest_row[3] == "[Podcast] KOL Consensus Radar 2026-06-17"
     assert digest_row[4] == "delivered"
     assert item_count == 0
+
+
+def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            captured["host"] = host
+            captured["port"] = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            captured["login"] = (user, password)
+
+        def ehlo(self):
+            captured["ehlo"] = True
+
+        def has_extn(self, name):
+            return False
+
+        def send_message(self, message):
+            captured["message"] = message
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達測試 2026-06-26", "body")
+
+    message = captured["message"]
+    raw = message.as_string()
+    assert message.is_multipart()
+    assert "Subject: [Podcast] KOL =?utf-8?" in raw
+    assert "[Podcast] KOL 共識雷達測試" not in raw
+    assert "????" not in raw
+    assert "charset=\"utf-8\"" in raw
+
+
+def test_send_email_encodes_subject_even_when_smtputf8_available(isolated_paths, monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            captured["host"] = host
+            captured["port"] = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            captured["login"] = (user, password)
+
+        def ehlo(self):
+            captured["ehlo"] = True
+
+        def has_extn(self, name):
+            return name.lower() == "smtputf8"
+
+        def send_message(self, message, mail_options=None):
+            captured["message"] = message
+            captured["mail_options"] = mail_options
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    pd.send_email(sample_config(), "[Podcast] KOL 共識雷達測試 2026-06-26", "body")
+
+    message = captured["message"]
+    raw = message.as_string()
+    assert "Subject: [Podcast] KOL =?utf-8?" in raw
+    assert "[Podcast] KOL 共識雷達測試" not in raw
+    assert "????" not in raw
+    assert captured["mail_options"] is None
+    assert message.get_content_type() == "multipart/alternative"
+
+
+def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            pass
+
+        def ehlo(self):
+            pass
+
+        def has_extn(self, name):
+            return False
+
+        def send_message(self, message):
+            captured["message"] = message
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    body = "# KOL 共識雷達\n\n## 今日摘要\n- AI 伺服器"
+    pd.send_email(sample_config(), "[Podcast] KOL Consensus Radar 2026-06-25", body)
+
+    message = captured["message"]
+    assert message.is_multipart()
+    parts = message.get_payload()
+    assert parts[0].get_content_type() == "text/plain"
+    assert parts[1].get_content_type() == "text/html"
+    html = parts[1].get_content()
+    assert "<h2>KOL 共識雷達</h2>" in html
+    assert "<li>AI 伺服器</li>" in html
+    assert "background: #f6f7fb" in html
 
 
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
@@ -515,7 +647,7 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
     assert digest_row[5].endswith("2026-06-17.txt")
     assert digest_row[6].endswith("2026-06-17.json")
     assert json.loads(digest_row[7])["episodes_summarized"] == 1
-    assert digest_row[8] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert digest_row[8] == "[Podcast] KOL Consensus Radar 2026-06-17"
     assert digest_row[9] == "not_requested"
     assert len(digest_item_rows) == 1
 
@@ -556,7 +688,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert sent["subject"] == "[Podcast] KOL 共識雷達 2026-06-17"
+    assert sent["subject"] == "[Podcast] KOL Consensus Radar 2026-06-17"
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
     entry = state["processed"]["Good Feed:guid-1"]
     assert entry["summary_source"] == "transcript"
@@ -689,6 +821,21 @@ def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch,
             }
         },
     )
+    single_analysis_path = data_dir / "digests" / "good-feed-single-analysis.txt"
+    single_analysis_path.write_text("single episode analysis", encoding="utf-8")
+    pd.save_json(
+        data_dir / "costs" / "good-feed-single-cost.json",
+        {
+            "episode": {
+                "source": "Good Feed",
+                "title": "Single Episode",
+                "guid": "guid-single",
+                "pub_dt": "2026-06-17T10:00:00+08:00",
+            },
+            "artifacts": {"analysis_path": str(single_analysis_path)},
+            "costs": {},
+        },
+    )
     monkeypatch.setattr(pd, "DATA_DIR", data_dir)
     monkeypatch.setattr(pd, "ANALYSIS_DB_PATH", data_dir / "podcast_tracker.db")
     monkeypatch.setitem(sys.modules, "openai", None)
@@ -697,10 +844,10 @@ def test_main_backfills_analysis_artifacts_without_openai(tmp_path, monkeypatch,
     result = pd.main()
 
     assert result == 0
-    assert "Backfilled episode analyses: imported=1, skipped=0" in capsys.readouterr().out
+    assert "Backfilled episode analyses: imported=2, skipped=0" in capsys.readouterr().out
     with sqlite3.connect(data_dir / "podcast_tracker.db") as connection:
         count = connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0]
-    assert count == 1
+    assert count == 2
 
 
 def test_main_generates_empty_scheduled_synthesis_without_openai(tmp_path, monkeypatch, capsys):
@@ -1036,7 +1183,19 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     monkeypatch.setattr(pd, "download_audio", lambda url, target: target.write_bytes(b"audio") or target)
     monkeypatch.setattr(pd, "compress_audio", lambda input_path, output_path: output_path.write_bytes(b"compressed") or output_path)
     monkeypatch.setattr(pd, "transcribe_audio_file", lambda client, audio_path, max_mb, cost_tracker=None: "transcript")
-    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "analysis")
+    monkeypatch.setattr(
+        pd,
+        "summarize_episode",
+        lambda client, ep, transcript, cost_tracker=None: (
+            "* **【AI 伺服器】**\n"
+            "  * **語氣：** 偏多\n"
+            "  * **產業：** 半導體\n"
+            "  * **宏觀：** 降息\n"
+            "  * **邏輯 / 現況：** AI server demand\n"
+            "  * **涉及標的：**\n"
+            "    * [台積電]：CoWoS demand\n"
+        ),
+    )
 
     result = pd.process_single_episode_command(
         sample_args(source_name="Good Feed", force=True),
@@ -1049,8 +1208,32 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     assert (pd.AUDIO_DIR / f"{slug}.mp3").read_bytes() == b"audio"
     assert (pd.COMPRESSED_AUDIO_DIR / f"{slug}-mono-{pd.DEFAULT_AUDIO_BITRATE}.mp3").read_bytes() == b"compressed"
     assert (pd.TRANSCRIPT_DIR / f"{slug}-transcript.txt").read_text(encoding="utf-8") == "transcript"
-    assert (pd.OUTPUT_DIR / f"{slug}-analysis.txt").read_text(encoding="utf-8") == "analysis"
+    analysis_path = pd.OUTPUT_DIR / f"{slug}-analysis.txt"
+    assert "AI server demand" in analysis_path.read_text(encoding="utf-8")
     assert (pd.COST_DIR / f"{slug}-cost.json").exists()
     log_files = list(pd.LOG_DIR.glob("*.log"))
     assert len(log_files) == 1
     assert "[cost] cost report written" in log_files[0].read_text(encoding="utf-8")
+    assert "[analysis_store] single episode analysis persisted" in log_files[0].read_text(encoding="utf-8")
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        episode_row = connection.execute(
+            "SELECT episode_key, podcast_source, title FROM episodes"
+        ).fetchone()
+        analysis_row = connection.execute(
+            """
+            SELECT analysis_text, summary_source, digest_date, digest_path,
+                   cost_path, transcript_path, metadata_json
+            FROM episode_analyses
+            """
+        ).fetchone()
+
+    assert episode_row == ("Good Feed:guid-1", "Good Feed", "Episode 1")
+    assert "AI server demand" in analysis_row[0]
+    assert analysis_row[1] == "transcript"
+    assert analysis_row[2] == "2026-06-17"
+    assert analysis_row[3].endswith(f"{slug}-analysis.txt")
+    assert analysis_row[4].endswith(f"{slug}-cost.json")
+    assert analysis_row[5].endswith(f"{slug}-transcript.txt")
+    metadata = json.loads(analysis_row[6])
+    assert metadata["kol_radar_signals"]["topics"][0]["stance"] == "bullish"
+    assert metadata["single_episode_artifacts"]["analysis_path"].endswith(f"{slug}-analysis.txt")

@@ -14,9 +14,12 @@ import sys
 import tempfile
 import textwrap
 import urllib.request
+from html import escape
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from email.header import Header
 from email.message import EmailMessage
+from email.policy import SMTP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -857,6 +860,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
             analysis = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
             analysis_path.write_text(analysis, encoding="utf-8")
+            analysis_created_at = datetime.now(tz)
 
             artifacts = {
                 "audio_path": str(audio_path),
@@ -870,11 +874,37 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             }
             write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
             run_logger.log("cost", "cost report written", source=episode.source_name, episode=episode.title, path=cost_path)
+            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            analysis_id = store.save_episode_analysis(
+                EpisodeAnalysisRecord(
+                    episode=episode,
+                    analysis_text=analysis,
+                    analysis_created_at=analysis_created_at,
+                    summary_source="transcript",
+                    digest_date=episode.pub_dt.date().isoformat(),
+                    model=os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"),
+                    digest_path=analysis_path,
+                    cost_path=cost_path,
+                    transcript_path=transcript_path,
+                    metadata={
+                        "kol_radar_signals": build_episode_radar_metadata(analysis),
+                        "single_episode_artifacts": artifacts,
+                    },
+                )
+            )
+            run_logger.log(
+                "analysis_store",
+                "single episode analysis persisted",
+                source=episode.source_name,
+                episode=episode.title,
+                analysis_id=analysis_id,
+            )
 
             summary = cost_tracker.summary()
             print(f"Transcript written to {transcript_path}")
             print(f"Analysis written to {analysis_path}")
             print(f"Cost report written to {cost_path}")
+            print(f"Episode analysis saved to SQLite with id {analysis_id}")
             print(f"Run log written to {run_logger.path}")
             print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
             run_logger.log("finish", "single episode run completed", cost=summary["total_estimated_usd"])
@@ -1254,15 +1284,122 @@ def send_email(config: dict, subject: str, body: str) -> None:
     if missing:
         raise RuntimeError(f"Missing email settings: {', '.join(missing)}")
 
-    message = EmailMessage()
-    message["From"] = sender
-    message["To"] = recipient
-    message["Subject"] = subject
-    message.set_content(body)
-
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
+        message = build_email_message(sender, recipient, subject, body)
         smtp.send_message(message)
+
+
+def encode_email_header(value: str) -> str:
+    return Header(value, "utf-8").encode()
+
+
+def build_email_message(sender: str, recipient: str, subject: str, body: str) -> EmailMessage:
+    message = EmailMessage(policy=SMTP)
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = encode_email_header(subject)
+    message.set_content(body, charset="utf-8")
+    message.add_alternative(build_email_html(subject, body), subtype="html", charset="utf-8")
+    return message
+
+
+def build_daily_digest_subject(config: dict, target: date) -> str:
+    prefix = str(config["email"].get("subject_prefix", "[Podcast Digest]"))
+    ascii_prefix = normalize_ascii_text(prefix) or "[Podcast Digest]"
+    return f"{ascii_prefix} KOL Consensus Radar {target.isoformat()}"
+
+
+def normalize_ascii_text(value: str) -> str:
+    return re.sub(r"[^\x00-\x7F]+", "", value).strip()
+
+
+def build_email_html(subject: str, body: str) -> str:
+    lines = body.splitlines()
+    parts = [
+        "<!doctype html>",
+        "<html lang=\"zh-Hant\">",
+        "<head>",
+        "<meta charset=\"utf-8\" />",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />",
+        "<title>{}</title>".format(escape(subject)),
+        "<style>",
+        "body { margin: 0; padding: 0; background: #f6f7fb; color: #172033; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
+        ".wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }",
+        ".card { background: #fff; border: 1px solid #e7ebf3; border-radius: 12px; overflow: hidden; box-shadow: 0 6px 24px rgba(18, 28, 45, 0.06); }",
+        ".hero { background: linear-gradient(135deg, #0f172a, #334155); color: #fff; padding: 24px 28px; }",
+        ".hero h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.2; }",
+        ".hero p { margin: 0; color: rgba(255, 255, 255, 0.82); font-size: 14px; }",
+        ".content { padding: 24px 28px 28px; }",
+        "h2, h3, h4 { margin: 24px 0 12px; line-height: 1.3; }",
+        "h2 { font-size: 20px; border-bottom: 1px solid #e7ebf3; padding-bottom: 8px; }",
+        "h3 { font-size: 16px; color: #334155; }",
+        "h4 { font-size: 14px; color: #475569; }",
+        "p { margin: 0 0 12px; line-height: 1.7; }",
+        "ul { margin: 0 0 16px 20px; padding: 0; }",
+        "li { margin: 6px 0; line-height: 1.6; }",
+        ".muted { color: #64748b; }",
+        ".section-gap { height: 8px; }",
+        "</style>",
+        "</head>",
+        "<body>",
+        "<div class=\"wrap\">",
+        "<div class=\"card\">",
+        "<div class=\"hero\">",
+        f"<h1>{escape(subject)}</h1>",
+        "<p>KOL 共識雷達與節目分析整理</p>",
+        "</div>",
+        "<div class=\"content\">",
+    ]
+    parts.extend(render_markdown_like_body(lines))
+    parts.extend(["</div>", "</div>", "</div>", "</body>", "</html>"])
+    return "\n".join(parts)
+
+
+def render_markdown_like_body(lines: list[str]) -> list[str]:
+    rendered: list[str] = []
+    in_list = False
+
+    def close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            rendered.append("</ul>")
+            in_list = False
+
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            close_list()
+            rendered.append("<div class=\"section-gap\"></div>")
+            continue
+        if stripped.startswith("# "):
+            close_list()
+            rendered.append(f"<h2>{escape(stripped[2:].strip())}</h2>")
+            continue
+        if stripped.startswith("## "):
+            close_list()
+            rendered.append(f"<h2>{escape(stripped[3:].strip())}</h2>")
+            continue
+        if stripped.startswith("### "):
+            close_list()
+            rendered.append(f"<h3>{escape(stripped[4:].strip())}</h3>")
+            continue
+        if stripped.startswith("#### "):
+            close_list()
+            rendered.append(f"<h4>{escape(stripped[5:].strip())}</h4>")
+            continue
+        if stripped.startswith(("- ", "* ")):
+            if not in_list:
+                rendered.append("<ul>")
+                in_list = True
+            rendered.append(f"<li>{escape(stripped[2:].strip())}</li>")
+            continue
+        close_list()
+        rendered.append(f"<p>{escape(stripped)}</p>")
+
+    close_list()
+    return rendered
 
 
 def _multipart_form_data(fields: dict[str, str], files: dict[str, Path]) -> tuple[bytes, str]:
@@ -1626,7 +1763,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 episode_analysis_ids.append(analysis_id)
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
-        subject = f"{config['email'].get('subject_prefix', '[Podcast Digest]')} KOL 共識雷達 {target.isoformat()}"
+        subject = build_daily_digest_subject(config, target)
         if not args.dry_run:
             store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             store.save_daily_digest(
