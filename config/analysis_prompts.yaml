@@ -166,7 +166,7 @@ scheduled_synthesis_report_prompt: |-
   ## 共同題材
   每個 Common Topic 使用以下格式：
 
-  ### {topic_name}
+  ### {{topic_name}}
 
   - source_count:
   - episode_count:
@@ -183,7 +183,7 @@ scheduled_synthesis_report_prompt: |-
   ## 共同公司
   每個 Common Company 使用以下格式：
 
-  ### {canonical_company}
+  ### {{canonical_company}}
 
   - aliases_seen:
   - source_count:
