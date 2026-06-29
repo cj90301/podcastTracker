@@ -50,7 +50,11 @@ def sample_args(**overrides):
 def sample_config():
     return {
         "timezone": "Asia/Taipei",
-        "email": {"recipient": "reader@example.test", "subject_prefix": "[Podcast]"},
+        "email": {
+            "recipient": "reader@example.test",
+            "bcc": ["audit@example.test", "archive@example.test"],
+            "subject_prefix": "[Podcast]",
+        },
         "sources": [
             {"name": "Good Feed", "type": "podcast_rss", "url": "https://example.test/good.xml"},
             {"name": "Bad Feed", "type": "podcast_rss", "url": "https://example.test/bad.xml"},
@@ -132,7 +136,7 @@ def test_create_openai_client_can_force_tls12(monkeypatch):
     verify_context = calls["httpx_kwargs"]["verify"]
     assert verify_context.minimum_version.name == "TLSv1_2"
     assert verify_context.maximum_version.name == "TLSv1_2"
-    assert calls["httpx_kwargs"]["timeout"] == 20.0
+    assert calls["httpx_kwargs"]["timeout"] == 120.0
 
 
 def test_validate_config_rejects_actionable_source_errors():
@@ -149,6 +153,21 @@ def test_validate_config_rejects_actionable_source_errors():
     assert "Invalid config" in message
     assert "sources[1].name" in message
     assert "sources[1].url must start with http:// or https://" in message
+
+
+def test_validate_config_rejects_invalid_bcc():
+    config = sample_config()
+    config["email"]["bcc"] = ["valid@example.test", ""]
+
+    with pytest.raises(RuntimeError, match="email.bcc must be"):
+        pd.validate_config(config)
+
+
+def test_parse_bcc_recipients_accepts_comma_separated_string():
+    assert pd.parse_bcc_recipients("one@example.test, two@example.test") == [
+        "one@example.test",
+        "two@example.test",
+    ]
 
 
 def test_load_prompt_templates_reads_yaml_example(monkeypatch):
@@ -613,6 +632,7 @@ def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
     message = captured["message"]
     raw = message.as_string()
     assert message.is_multipart()
+    assert message["Bcc"] == "audit@example.test, archive@example.test"
     assert "Subject: [Podcast] KOL =?utf-8?" in raw
     assert "[Podcast] KOL 共識雷達測試" not in raw
     assert "????" not in raw

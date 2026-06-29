@@ -222,7 +222,8 @@ def create_openai_client():
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.maximum_version = ssl.TLSVersion.TLSv1_2
-    http_client = httpx.Client(verify=context, timeout=20.0)
+    timeout_seconds = env_float("OPENAI_TIMEOUT_SECONDS", "120")
+    http_client = httpx.Client(verify=context, timeout=timeout_seconds)
     return OpenAI(http_client=http_client, max_retries=1)
 
 
@@ -365,6 +366,16 @@ def render_prompt_template(template_key: str, **values: object) -> str:
         raise RuntimeError(f"Prompt template {template_key} references unknown placeholder: {exc}") from exc
 
 
+def parse_bcc_recipients(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [address.strip() for address in value.split(",") if address.strip()]
+    if isinstance(value, list) and all(isinstance(address, str) and address.strip() for address in value):
+        return [address.strip() for address in value]
+    raise ValueError("email.bcc must be a comma-separated string or an array of non-empty strings.")
+
+
 def validate_config(config: dict) -> None:
     errors: list[str] = []
 
@@ -389,6 +400,10 @@ def validate_config(config: dict) -> None:
         recipient = email.get("recipient")
         if not isinstance(recipient, str) or not recipient.strip():
             errors.append("email.recipient must be a non-empty string.")
+        try:
+            parse_bcc_recipients(email.get("bcc"))
+        except ValueError as exc:
+            errors.append(str(exc))
 
     sources = config.get("sources")
     if not isinstance(sources, list) or not sources:
@@ -1414,6 +1429,7 @@ def send_email(config: dict, subject: str, body: str) -> None:
     password = os.getenv("SMTP_PASSWORD")
     sender = os.getenv("MAIL_FROM") or user
     recipient = config["email"]["recipient"]
+    bcc_recipients = parse_bcc_recipients(config["email"].get("bcc"))
 
     missing = [name for name, value in {
         "SMTP_USER": user,
@@ -1425,7 +1441,7 @@ def send_email(config: dict, subject: str, body: str) -> None:
 
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
-        message = build_email_message(sender, recipient, subject, body)
+        message = build_email_message(sender, recipient, subject, body, bcc_recipients=bcc_recipients)
         smtp.send_message(message)
 
 
@@ -1433,10 +1449,19 @@ def encode_email_header(value: str) -> str:
     return Header(value, "utf-8").encode()
 
 
-def build_email_message(sender: str, recipient: str, subject: str, body: str) -> EmailMessage:
+def build_email_message(
+    sender: str,
+    recipient: str,
+    subject: str,
+    body: str,
+    *,
+    bcc_recipients: list[str] | None = None,
+) -> EmailMessage:
     message = EmailMessage(policy=SMTP)
     message["From"] = sender
     message["To"] = recipient
+    if bcc_recipients:
+        message["Bcc"] = ", ".join(bcc_recipients)
     message["Subject"] = encode_email_header(subject)
     message.set_content(body, charset="utf-8")
     message.add_alternative(build_email_html(subject, body), subtype="html", charset="utf-8")
