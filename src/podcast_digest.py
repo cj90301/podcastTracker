@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import urllib.request
 from html import escape
 from dataclasses import dataclass
@@ -51,7 +52,10 @@ COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
 COST_DIR = DATA_DIR / "costs"
 LOG_DIR = DATA_DIR / "logs"
-DEFAULT_SEGMENT_SECONDS = 600
+DEFAULT_SEGMENT_SECONDS = 1200
+DEFAULT_TRANSCRIBE_MAX_RETRIES = 3
+DEFAULT_TRANSCRIBE_RETRY_BACKOFF_SECONDS = 2.0
+DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS = 180.0
 DEFAULT_AUDIO_BITRATE = "48k"
 DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
@@ -76,6 +80,7 @@ class CostTracker:
         audio_seconds: float | None,
         input_path: Path,
         submitted_paths: list[Path],
+        segment_results: list[dict] | None = None,
     ) -> None:
         usd_per_minute = env_float("TRANSCRIBE_USD_PER_MINUTE", DEFAULT_TRANSCRIBE_USD_PER_MINUTE)
         minutes = (audio_seconds or 0) / 60
@@ -88,7 +93,9 @@ class CostTracker:
                 "estimated_usd": round(minutes * usd_per_minute, 6) if audio_seconds is not None else None,
                 "input_path": str(input_path),
                 "input_bytes": input_path.stat().st_size if input_path.exists() else None,
-                "submitted_files": [
+                "submitted_files": segment_results
+                if segment_results is not None
+                else [
                     {
                         "path": str(path),
                         "bytes": path.stat().st_size if path.exists() else None,
@@ -204,6 +211,17 @@ def env_float(name: str, default: str) -> float:
         return float(value)
     except ValueError as exc:
         raise RuntimeError(f"{name} must be a number, got: {value}") from exc
+
+
+def env_int(name: str, default: int, *, minimum: int = 0) -> int:
+    value = os.getenv(name, str(default))
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer, got: {value}") from exc
+    if parsed < minimum:
+        raise RuntimeError(f"{name} must be at least {minimum}, got: {parsed}")
+    return parsed
 
 
 def create_openai_client():
@@ -510,64 +528,76 @@ def get_ffmpeg_version(ffmpeg: str) -> str:
 
 def split_audio_if_needed(audio_path: Path, max_mb: int, segment_dir: Path | None = None) -> list[Path]:
     max_bytes = max_mb * 1024 * 1024
-    if audio_path.stat().st_size <= max_bytes:
+    segment_seconds = env_int("TRANSCRIBE_SEGMENT_SECONDS", DEFAULT_SEGMENT_SECONDS, minimum=1)
+    audio_seconds = get_audio_duration_seconds(audio_path)
+    if (
+        audio_path.stat().st_size <= max_bytes
+        and audio_seconds is not None
+        and audio_seconds <= segment_seconds
+    ):
         return [audio_path]
 
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError(
-            f"{audio_path.name} is larger than {max_mb} MB. Install ffmpeg, set FFMPEG_PATH, "
+            f"{audio_path.name} must be split for transcription. Install ffmpeg, set FFMPEG_PATH, "
             "or set TRANSCRIBE_AUDIO=false."
         )
 
-    segment_dir = segment_dir or (audio_path.parent / "segments")
+    segment_dir = segment_dir or (audio_path.parent / f"{audio_path.stem}_segments")
     segment_dir.mkdir(parents=True, exist_ok=True)
     pattern = str(segment_dir / "part_%03d.mp3")
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-i",
-        str(audio_path),
-        "-f",
-        "segment",
-        "-segment_time",
-        str(DEFAULT_SEGMENT_SECONDS),
-        "-c",
-        "copy",
-        pattern,
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    parts = sorted(segment_dir.glob("part_*.mp3"))
-
-    if result.returncode != 0 or not parts or any(part.stat().st_size > max_bytes for part in parts):
-        for part in parts:
+    reencode = False
+    last_error = ""
+    for _ in range(10):
+        for part in segment_dir.glob("part_*.mp3"):
             part.unlink(missing_ok=True)
-        cmd = [
-            ffmpeg,
-            "-y",
-            "-i",
-            str(audio_path),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            os.getenv("AUDIO_SAMPLE_RATE", DEFAULT_AUDIO_SAMPLE_RATE),
-            "-b:a",
-            os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE),
-            "-f",
-            "segment",
-            "-segment_time",
-            str(DEFAULT_SEGMENT_SECONDS),
-            pattern,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = [ffmpeg, "-y", "-i", str(audio_path), "-vn"]
+        if reencode:
+            cmd.extend(
+                [
+                    "-ac",
+                    "1",
+                    "-ar",
+                    os.getenv("AUDIO_SAMPLE_RATE", DEFAULT_AUDIO_SAMPLE_RATE),
+                    "-b:a",
+                    os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE),
+                ]
+            )
+        else:
+            cmd.extend(["-c", "copy"])
+        cmd.extend(["-f", "segment", "-segment_time", str(segment_seconds), pattern])
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         parts = sorted(segment_dir.glob("part_*.mp3"))
+        if result.returncode != 0 or not parts:
+            last_error = result.stderr.strip()
+            if not reencode:
+                reencode = True
+                continue
+            raise RuntimeError(f"ffmpeg failed to split audio: {last_error}")
+        largest_part = max(part.stat().st_size for part in parts)
+        if largest_part <= max_bytes:
+            return parts
 
-    if result.returncode != 0 or not parts:
-        raise RuntimeError(f"ffmpeg failed to split audio: {result.stderr.strip()}")
-    if any(part.stat().st_size > max_bytes for part in parts):
-        raise RuntimeError(f"Some audio segments are still larger than {max_mb} MB.")
-    return parts
+        next_seconds = max(1, int(segment_seconds * max_bytes / largest_part * 0.9))
+        if next_seconds >= segment_seconds:
+            next_seconds = max(1, segment_seconds // 2)
+        if next_seconds == segment_seconds:
+            break
+        segment_seconds = next_seconds
+        reencode = True
+
+    for part in segment_dir.glob("part_*.mp3"):
+        if part.stat().st_size > max_bytes:
+            last_error = f"{part.name} is larger than {max_mb} MB"
+            break
+    raise RuntimeError(f"Unable to create transcription segments under the size limit: {last_error}")
 
 
 def compress_audio(input_path: Path, output_path: Path) -> Path:
@@ -701,29 +731,149 @@ def transcribe_audio_file(
     audio_path: Path,
     max_mb: int,
     cost_tracker: CostTracker | None = None,
+    run_logger: RunLogger | None = None,
 ) -> str:
     model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
     parts = split_audio_if_needed(audio_path, max_mb=max_mb)
     audio_seconds = get_audio_duration_seconds(audio_path)
+    return transcribe_audio_parts(
+        client,
+        parts,
+        model=model,
+        input_path=audio_path,
+        audio_seconds=audio_seconds,
+        cost_tracker=cost_tracker,
+        run_logger=run_logger,
+    )
+
+
+def transcribe_audio_parts(
+    client,
+    parts: list[Path],
+    *,
+    model: str,
+    input_path: Path,
+    audio_seconds: float | None,
+    cost_tracker: CostTracker | None,
+    run_logger: RunLogger | None = None,
+) -> str:
+    max_retries = env_int("TRANSCRIBE_MAX_RETRIES", DEFAULT_TRANSCRIBE_MAX_RETRIES, minimum=0)
+    backoff_seconds = env_float(
+        "TRANSCRIBE_RETRY_BACKOFF_SECONDS",
+        str(DEFAULT_TRANSCRIBE_RETRY_BACKOFF_SECONDS),
+    )
+    if backoff_seconds < 0:
+        raise RuntimeError("TRANSCRIBE_RETRY_BACKOFF_SECONDS must be zero or greater.")
+    timeout_seconds = env_float(
+        "OPENAI_TRANSCRIBE_TIMEOUT_SECONDS",
+        str(DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS),
+    )
+    if timeout_seconds <= 0:
+        raise RuntimeError("OPENAI_TRANSCRIBE_TIMEOUT_SECONDS must be greater than zero.")
 
     transcripts: list[str] = []
-    for index, part in enumerate(parts, start=1):
-        print(f"  transcribing segment {index}/{len(parts)}: {part.name}")
-        with part.open("rb") as audio_file:
-            result = client.audio.transcriptions.create(
+    segment_results: list[dict] = []
+    try:
+        for index, part in enumerate(parts, start=1):
+            segment_duration = get_audio_duration_seconds(part)
+            segment_bytes = part.stat().st_size if part.exists() else None
+            segment_started = time.monotonic()
+            record = {
+                "path": str(part),
+                "bytes": segment_bytes,
+                "duration_seconds": round(segment_duration, 3) if segment_duration is not None else None,
+                "status": "pending",
+                "attempts": 0,
+                "elapsed_seconds": None,
+                "error": None,
+                "retry_errors": [],
+            }
+            segment_results.append(record)
+            for attempt in range(1, max_retries + 2):
+                record["attempts"] = attempt
+                print(f"  transcribing segment {index}/{len(parts)} attempt {attempt}: {part.name}")
+                if run_logger:
+                    run_logger.log(
+                        "transcription",
+                        "transcription segment started",
+                        segment=index,
+                        segments=len(parts),
+                        attempt=attempt,
+                        duration_seconds=record["duration_seconds"],
+                        bytes=segment_bytes,
+                        path=part,
+                    )
+                try:
+                    with part.open("rb") as audio_file:
+                        result = client.audio.transcriptions.create(
+                            model=model,
+                            file=audio_file,
+                            language="zh",
+                            response_format="text",
+                            timeout=timeout_seconds,
+                        )
+                    transcripts.append(str(result).strip())
+                    record["status"] = "completed"
+                    record["error"] = None
+                    record["elapsed_seconds"] = round(time.monotonic() - segment_started, 3)
+                    if run_logger:
+                        run_logger.log(
+                            "transcription",
+                            "transcription segment completed",
+                            segment=index,
+                            segments=len(parts),
+                            attempts=attempt,
+                            duration_seconds=record["duration_seconds"],
+                            bytes=segment_bytes,
+                            elapsed_seconds=record["elapsed_seconds"],
+                            path=part,
+                        )
+                    break
+                except Exception as exc:
+                    error = sanitize_error(exc)
+                    record["error"] = error
+                    record["retry_errors"].append(error)
+                    if attempt > max_retries:
+                        record["status"] = "failed"
+                        record["elapsed_seconds"] = round(time.monotonic() - segment_started, 3)
+                        if run_logger:
+                            run_logger.log(
+                                "transcription",
+                                "transcription segment failed",
+                                segment=index,
+                                segments=len(parts),
+                                attempts=attempt,
+                                duration_seconds=record["duration_seconds"],
+                                bytes=segment_bytes,
+                                elapsed_seconds=record["elapsed_seconds"],
+                                path=part,
+                                error=error,
+                            )
+                        raise RuntimeError(error) from exc
+                    delay = backoff_seconds * attempt
+                    if run_logger:
+                        run_logger.log(
+                            "transcription",
+                            "transcription segment retrying",
+                            segment=index,
+                            segments=len(parts),
+                            attempt=attempt,
+                            next_attempt=attempt + 1,
+                            delay_seconds=delay,
+                            path=part,
+                            error=error,
+                        )
+                    if delay:
+                        time.sleep(delay)
+    finally:
+        if cost_tracker:
+            cost_tracker.add_transcription(
                 model=model,
-                file=audio_file,
-                language="zh",
-                response_format="text",
+                audio_seconds=audio_seconds,
+                input_path=input_path,
+                submitted_paths=parts,
+                segment_results=segment_results,
             )
-        transcripts.append(str(result).strip())
-    if cost_tracker:
-        cost_tracker.add_transcription(
-            model=model,
-            audio_seconds=audio_seconds,
-            input_path=audio_path,
-            submitted_paths=parts,
-        )
     return "\n\n".join(part for part in transcripts if part)
 
 
@@ -768,25 +918,15 @@ def transcribe_episode(
         parts = split_audio_if_needed(compressed_path, max_mb=max_mb)
         audio_seconds = episode.duration_seconds or get_audio_duration_seconds(compressed_path)
 
-        transcripts: list[str] = []
-        for index, part in enumerate(parts, start=1):
-            print(f"  transcribing segment {index}/{len(parts)}: {part.name}")
-            with part.open("rb") as audio_file:
-                result = client.audio.transcriptions.create(
-                    model=model,
-                    file=audio_file,
-                    language="zh",
-                    response_format="text",
-                )
-            transcripts.append(str(result).strip())
-        if cost_tracker:
-            cost_tracker.add_transcription(
-                model=model,
-                audio_seconds=float(audio_seconds) if audio_seconds is not None else None,
-                input_path=compressed_path,
-                submitted_paths=parts,
-            )
-    return "\n\n".join(part for part in transcripts if part)
+        return transcribe_audio_parts(
+            client,
+            parts,
+            model=model,
+            input_path=compressed_path,
+            audio_seconds=float(audio_seconds) if audio_seconds is not None else None,
+            cost_tracker=cost_tracker,
+            run_logger=run_logger,
+        )
 
 
 def safe_filename(value: str) -> str:
@@ -902,7 +1042,13 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
 
             cost_tracker = CostTracker()
             run_logger.log("transcription", "transcribing audio", source=episode.source_name, episode=episode.title)
-            transcript = transcribe_audio_file(client, compressed_path, max_mb=max_mb, cost_tracker=cost_tracker)
+            transcript = transcribe_audio_file(
+                client,
+                compressed_path,
+                max_mb=max_mb,
+                cost_tracker=cost_tracker,
+                run_logger=run_logger,
+            )
             transcript_path.write_text(transcript, encoding="utf-8")
 
             run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)

@@ -200,8 +200,11 @@ docs\scheduled-delivery-validation.md
 - 摘要成本以每集獨立分析為單位；每日 digest 只負責組裝每集摘要與狀態資訊。
 - 規劃中的 state entry 會記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`，讓 state 同時代表「已交付」。
 - 音檔、壓縮音檔與切段音檔會先保留；規劃保留 30 天後由手動命令清理。
-- 若想先只用節目描述測摘要，把 `.env` 的 `TRANSCRIBE_AUDIO=false`。
+- Episode Analysis 必須有成功 transcript；`TRANSCRIBE_AUDIO=false` 不會改用 RSS description 產生內容。
+- 壓縮音檔預設每 20 分鐘切段後轉錄；若片段仍超過大小上限，會再縮短片段。
+- 每個轉錄片段可獨立重試，成功片段不會因後續片段暫時失敗而重跑。
 - 模型可調整：`OPENAI_TRANSCRIBE_MODEL`、`OPENAI_SUMMARY_MODEL`。
+- 轉錄行為可調整：`TRANSCRIBE_SEGMENT_SECONDS`、`TRANSCRIBE_MAX_RETRIES`、`TRANSCRIBE_RETRY_BACKOFF_SECONDS`、`OPENAI_TRANSCRIBE_TIMEOUT_SECONDS`。
 - 成本估算會寫入 `data/costs/`，實際帳單仍以 OpenAI usage dashboard 為準。
 - 每日 email 規劃顯示預估總成本與每集小計；token、模型、音檔大小等細節保留在 `data/costs/`。
 - 可用 `.env` 調整估算單價：

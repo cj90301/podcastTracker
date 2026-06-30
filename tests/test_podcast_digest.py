@@ -326,6 +326,159 @@ def test_cost_tracker_groups_chat_cost_by_purpose(monkeypatch):
     assert summary["chat_estimated_usd"] == 0.0004
     assert summary["total_estimated_usd"] == 0.0004
 
+
+def test_split_audio_uses_twenty_minute_segments_even_when_file_is_under_size_limit(
+    tmp_path, monkeypatch
+):
+    audio_path = tmp_path / "episode.mp3"
+    audio_path.write_bytes(b"small audio")
+    commands = []
+
+    def run_ffmpeg(command, **kwargs):
+        commands.append(command)
+        output_dir = Path(command[-1]).parent
+        for index in range(3):
+            (output_dir / f"part_{index:03d}.mp3").write_bytes(b"segment")
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setenv("TRANSCRIBE_SEGMENT_SECONDS", "1200")
+    monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda path: 42.7 * 60)
+    monkeypatch.setattr(pd, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(pd.subprocess, "run", run_ffmpeg)
+
+    parts = pd.split_audio_if_needed(audio_path, max_mb=24, segment_dir=tmp_path / "segments")
+
+    assert [part.name for part in parts] == ["part_000.mp3", "part_001.mp3", "part_002.mp3"]
+    segment_time_index = commands[0].index("-segment_time") + 1
+    assert commands[0][segment_time_index] == "1200"
+
+
+def test_split_audio_reduces_segment_duration_when_a_segment_exceeds_size_limit(
+    tmp_path, monkeypatch
+):
+    audio_path = tmp_path / "episode.mp3"
+    audio_path.write_bytes(b"x" * (2 * 1024 * 1024))
+    segment_times = []
+
+    def run_ffmpeg(command, **kwargs):
+        segment_time = int(command[command.index("-segment_time") + 1])
+        segment_times.append(segment_time)
+        output_dir = Path(command[-1]).parent
+        for old_part in output_dir.glob("part_*.mp3"):
+            old_part.unlink()
+        part_size = 2 * 1024 * 1024 if segment_time == 1200 else 512 * 1024
+        for index in range(2):
+            (output_dir / f"part_{index:03d}.mp3").write_bytes(b"x" * part_size)
+        return types.SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setenv("TRANSCRIBE_SEGMENT_SECONDS", "1200")
+    monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda path: 2400)
+    monkeypatch.setattr(pd, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(pd.subprocess, "run", run_ffmpeg)
+
+    parts = pd.split_audio_if_needed(audio_path, max_mb=1, segment_dir=tmp_path / "segments")
+
+    assert segment_times[0] == 1200
+    assert segment_times[1] < 1200
+    assert all(part.stat().st_size <= 1024 * 1024 for part in parts)
+
+
+def test_transcription_retries_only_the_failed_segment_and_records_outcomes(tmp_path, monkeypatch):
+    audio_path = tmp_path / "episode.mp3"
+    first = tmp_path / "part_000.mp3"
+    second = tmp_path / "part_001.mp3"
+    for path in (audio_path, first, second):
+        path.write_bytes(b"audio")
+    calls = []
+    logs = []
+
+    class Transcriptions:
+        def create(self, **kwargs):
+            name = Path(kwargs["file"].name).name
+            calls.append((name, kwargs.get("timeout")))
+            if name == second.name and sum(call[0] == second.name for call in calls) < 3:
+                raise RuntimeError("temporary timeout")
+            return f"transcript for {name}"
+
+    class Logger:
+        def log(self, stage, message, **context):
+            logs.append((stage, message, context))
+
+    client = types.SimpleNamespace(audio=types.SimpleNamespace(transcriptions=Transcriptions()))
+    tracker = pd.CostTracker()
+    monkeypatch.setenv("TRANSCRIBE_MAX_RETRIES", "3")
+    monkeypatch.setenv("OPENAI_TRANSCRIBE_TIMEOUT_SECONDS", "180")
+    monkeypatch.setattr(pd, "split_audio_if_needed", lambda *args, **kwargs: [first, second])
+    monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda path: 100)
+    monkeypatch.setattr(pd.time, "sleep", lambda seconds: None)
+
+    transcript = pd.transcribe_audio_file(
+        client,
+        audio_path,
+        max_mb=24,
+        cost_tracker=tracker,
+        run_logger=Logger(),
+    )
+
+    assert [name for name, _ in calls] == [first.name, second.name, second.name, second.name]
+    assert all(timeout == 180 for _, timeout in calls)
+    assert transcript == f"transcript for {first.name}\n\ntranscript for {second.name}"
+    submitted = tracker.summary()["transcriptions"][0]["submitted_files"]
+    assert [(item["status"], item["attempts"]) for item in submitted] == [
+        ("completed", 1),
+        ("completed", 3),
+    ]
+    assert submitted[1]["error"] is None
+    assert submitted[1]["retry_errors"] == ["temporary timeout", "temporary timeout"]
+    assert any(message == "transcription segment retrying" for _, message, _ in logs)
+    assert any(
+        message == "transcription segment completed" and context["segment"] == 2
+        for _, message, context in logs
+    )
+
+
+def test_transcription_records_exhausted_segment_failure(tmp_path, monkeypatch):
+    audio_path = tmp_path / "episode.mp3"
+    part = tmp_path / "part_000.mp3"
+    audio_path.write_bytes(b"audio")
+    part.write_bytes(b"segment")
+    logs = []
+
+    class Transcriptions:
+        def create(self, **kwargs):
+            raise RuntimeError("permanent timeout")
+
+    class Logger:
+        def log(self, stage, message, **context):
+            logs.append((stage, message, context))
+
+    client = types.SimpleNamespace(audio=types.SimpleNamespace(transcriptions=Transcriptions()))
+    tracker = pd.CostTracker()
+    monkeypatch.setenv("TRANSCRIBE_MAX_RETRIES", "2")
+    monkeypatch.setattr(pd, "split_audio_if_needed", lambda *args, **kwargs: [part])
+    monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda path: 60)
+    monkeypatch.setattr(pd.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(RuntimeError, match="permanent timeout"):
+        pd.transcribe_audio_file(
+            client,
+            audio_path,
+            max_mb=24,
+            cost_tracker=tracker,
+            run_logger=Logger(),
+        )
+
+    submitted = tracker.summary()["transcriptions"][0]["submitted_files"]
+    assert submitted[0]["status"] == "failed"
+    assert submitted[0]["attempts"] == 3
+    assert submitted[0]["error"] == "permanent timeout"
+    assert submitted[0]["retry_errors"] == [
+        "permanent timeout",
+        "permanent timeout",
+        "permanent timeout",
+    ]
+    assert any(message == "transcription segment failed" for _, message, _ in logs)
+
 def radar_summary(topic: str, stance: str, company: str, macro: str = "降息") -> str:
     return (
         f"* **【{topic}】**\n"
@@ -1411,7 +1564,11 @@ def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fa
     monkeypatch.setattr(pd, "latest_episode", lambda source, tz: episode)
     monkeypatch.setattr(pd, "download_audio", lambda url, target: target.write_bytes(b"audio") or target)
     monkeypatch.setattr(pd, "compress_audio", lambda input_path, output_path: output_path.write_bytes(b"compressed") or output_path)
-    monkeypatch.setattr(pd, "transcribe_audio_file", lambda client, audio_path, max_mb, cost_tracker=None: "transcript")
+    monkeypatch.setattr(
+        pd,
+        "transcribe_audio_file",
+        lambda client, audio_path, max_mb, cost_tracker=None, run_logger=None: "transcript",
+    )
     monkeypatch.setattr(
         pd,
         "summarize_episode",
