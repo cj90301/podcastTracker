@@ -415,6 +415,22 @@ class EpisodeAnalysisStore:
             for row in rows
         ]
 
+    def has_successful_episode_analysis(self, episode_key: str) -> bool:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM episode_analyses
+                WHERE episode_key = ?
+                  AND summary_source = 'transcript'
+                  AND transcription_error IS NULL
+                LIMIT 1
+                """,
+                (episode_key,),
+            ).fetchone()
+        return row is not None
+
     def save_daily_digest(self, record: DailyDigestRecord) -> int:
         self.initialize()
         now = datetime.now(record.generated_at.tzinfo).isoformat()

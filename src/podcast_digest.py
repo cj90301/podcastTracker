@@ -56,6 +56,9 @@ DEFAULT_SEGMENT_SECONDS = 1200
 DEFAULT_TRANSCRIBE_MAX_RETRIES = 3
 DEFAULT_TRANSCRIBE_RETRY_BACKOFF_SECONDS = 2.0
 DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS = 180.0
+DEFAULT_EPISODE_RETRY_MAX_ATTEMPTS = 3
+DEFAULT_EPISODE_RETRY_BACKOFF_SECONDS = 3600
+DEFAULT_EPISODE_RETRY_MAX_BACKOFF_SECONDS = 86400
 DEFAULT_AUDIO_BITRATE = "48k"
 DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
@@ -169,6 +172,12 @@ class ProcessingError:
         return f"{self.source} - {episode} [{self.stage}]: {self.reason}"
 
 
+class EpisodeProcessingFailure(RuntimeError):
+    def __init__(self, stage: str, message: str) -> None:
+        super().__init__(message)
+        self.stage = stage
+
+
 @dataclass
 class EpisodeSummaryResult:
     summary: str
@@ -185,6 +194,87 @@ class PendingEpisodeAnalysis:
     digest_date: str
     transcription_error: str | None = None
     metadata: dict | None = None
+
+
+def episode_retry_snapshot(episode: Episode) -> dict:
+    return {
+        "source": episode.source_name,
+        "title": episode.title,
+        "guid": episode.guid,
+        "link": episode.link,
+        "pub_dt": episode.pub_dt.isoformat(),
+        "description": episode.description,
+        "audio_url": episode.audio_url,
+        "duration_seconds": episode.duration_seconds,
+    }
+
+
+def episode_from_retry_record(record: dict) -> Episode:
+    return Episode(
+        source_name=str(record["source"]),
+        title=str(record["title"]),
+        guid=str(record["guid"]),
+        link=str(record.get("link") or ""),
+        pub_dt=datetime.fromisoformat(str(record["pub_dt"])),
+        description=str(record.get("description") or ""),
+        audio_url=record.get("audio_url"),
+        duration_seconds=record.get("duration_seconds"),
+    )
+
+
+def retry_delay_seconds(attempts: int) -> int:
+    base = env_int(
+        "EPISODE_RETRY_BACKOFF_SECONDS",
+        DEFAULT_EPISODE_RETRY_BACKOFF_SECONDS,
+        minimum=1,
+    )
+    maximum = env_int(
+        "EPISODE_RETRY_MAX_BACKOFF_SECONDS",
+        DEFAULT_EPISODE_RETRY_MAX_BACKOFF_SECONDS,
+        minimum=1,
+    )
+    return min(base * (2 ** min(max(attempts - 1, 0), 30)), maximum)
+
+
+def record_episode_failure(
+    failed_episodes: dict,
+    *,
+    episode: Episode,
+    stage: str,
+    error: str,
+    failed_at: datetime,
+) -> dict:
+    existing = failed_episodes.get(episode.key) or {}
+    attempts = int(existing.get("attempts") or 0) + 1
+    max_attempts = env_int(
+        "EPISODE_RETRY_MAX_ATTEMPTS",
+        DEFAULT_EPISODE_RETRY_MAX_ATTEMPTS,
+        minimum=1,
+    )
+    record = {
+        **episode_retry_snapshot(episode),
+        "stage": stage,
+        "attempts": attempts,
+        "last_error": error,
+        "last_failed_at": failed_at.isoformat(),
+        "status": "manual_confirmation" if attempts >= max_attempts else "retry_scheduled",
+        "next_retry_at": None,
+    }
+    if attempts < max_attempts:
+        record["next_retry_at"] = (
+            failed_at + timedelta(seconds=retry_delay_seconds(attempts))
+        ).isoformat()
+    failed_episodes[episode.key] = record
+    return record
+
+
+def retry_is_eligible(record: dict, now: datetime) -> bool:
+    if record.get("status") != "retry_scheduled" or not record.get("next_retry_at"):
+        return False
+    next_retry_at = datetime.fromisoformat(str(record["next_retry_at"]))
+    if next_retry_at.tzinfo is None:
+        next_retry_at = next_retry_at.replace(tzinfo=now.tzinfo)
+    return next_retry_at <= now
 
 
 class RunLogger:
@@ -1248,10 +1338,11 @@ def summarize_episode_for_digest(
 
     if not transcript.strip():
         if transcription_error:
-            raise RuntimeError(
+            raise EpisodeProcessingFailure(
+                "transcription",
                 f"Transcription failed ({transcription_error}); transcript is required for Episode Analysis."
             )
-        raise RuntimeError("Transcript is required for Episode Analysis.")
+        raise EpisodeProcessingFailure("transcription", "Transcript is required for Episode Analysis.")
 
     run_logger.log(
         "summary",
@@ -1260,7 +1351,10 @@ def summarize_episode_for_digest(
         episode=episode.title,
         summary_source="transcript",
     )
-    summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    try:
+        summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    except Exception as exc:
+        raise EpisodeProcessingFailure("summary", sanitize_error(exc)) from exc
     return EpisodeSummaryResult(
         summary=summary,
         summary_source="transcript",
@@ -1942,6 +2036,8 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         )
         state = load_json(STATE_PATH, default={"processed": {}})
         processed = state.setdefault("processed", {})
+        failed_episodes = state.setdefault("failed_episodes", {})
+        state_changed = False
 
         print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
         episodes: list[Episode] = []
@@ -1977,13 +2073,67 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             run_logger.log("rss", "source fetched", source=source_name, episodes=len(source_episodes))
 
         episodes.sort(key=lambda item: item.pub_dt)
-        pending = [episode for episode in episodes if args.force or episode.key not in processed]
+        selection_time = datetime.now(tz)
+        pending: list[Episode] = []
+        pending_keys: set[str] = set()
+        retry_keys: set[str] = set()
+        for episode in episodes:
+            if not args.force and episode.key in processed:
+                continue
+            failure = failed_episodes.get(episode.key)
+            if failure and not args.force and not retry_is_eligible(failure, selection_time):
+                continue
+            pending.append(episode)
+            pending_keys.add(episode.key)
+            if failure:
+                retry_keys.add(episode.key)
 
+        successful_store = EpisodeAnalysisStore(ANALYSIS_DB_PATH) if ANALYSIS_DB_PATH.exists() else None
+        for episode_key, failure in list(failed_episodes.items()):
+            if episode_key in processed:
+                del failed_episodes[episode_key]
+                state_changed = True
+                continue
+            if successful_store and successful_store.has_successful_episode_analysis(episode_key):
+                del failed_episodes[episode_key]
+                state_changed = True
+                if episode_key in pending_keys:
+                    pending = [episode for episode in pending if episode.key != episode_key]
+                    pending_keys.discard(episode_key)
+                    retry_keys.discard(episode_key)
+                continue
+            if episode_key in pending_keys:
+                continue
+            if not args.force and not retry_is_eligible(failure, selection_time):
+                continue
+            try:
+                retry_episode = episode_from_retry_record(failure)
+            except Exception as exc:
+                failure["status"] = "manual_confirmation"
+                failure["next_retry_at"] = None
+                failure["last_error"] = f"Invalid retry record: {sanitize_error(exc)}"
+                state_changed = True
+                continue
+            pending.append(retry_episode)
+            pending_keys.add(episode_key)
+            retry_keys.add(episode_key)
+
+        pending.sort(key=lambda item: item.pub_dt)
+
+        existing_digest = (
+            successful_store.get_daily_digest(target.isoformat()) if successful_store else None
+        )
         print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
         run_logger.log("selection", "episodes selected", found=len(episodes), pending=len(pending))
-        if not pending and not send_empty and not processing_errors:
-            print("No pending episodes. Skipping output.")
-            run_logger.log("finish", "no pending episodes; output skipped")
+        if not pending and not processing_errors and (not send_empty or existing_digest is not None):
+            if state_changed and not args.dry_run:
+                save_json(STATE_PATH, state)
+            print("No pending episodes or the daily digest already exists. Skipping output.")
+            run_logger.log(
+                "finish",
+                "no pending episodes; output skipped",
+                existing_digest=existing_digest is not None,
+            )
             return 0
 
         if pending:
@@ -1994,6 +2144,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         episode_summaries: list[tuple[Episode, str]] = []
         pending_state_records: list[tuple[str, dict]] = []
         pending_analysis_records: list[PendingEpisodeAnalysis] = []
+        successful_retry_keys: set[str] = set()
 
         for episode in pending:
             print(f"Processing {episode.source_name}: {episode.title}")
@@ -2037,21 +2188,37 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                             },
                         )
                     )
+                    if episode.key in retry_keys:
+                        successful_retry_keys.add(episode.key)
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
             except Exception as exc:  # Keep the digest running even if one episode fails.
+                stage = exc.stage if isinstance(exc, EpisodeProcessingFailure) else "episode"
+                reason = sanitize_error(exc)
                 error = ProcessingError(
                     source=episode.source_name,
                     episode=episode.title,
-                    stage="episode",
-                    reason=sanitize_error(exc),
+                    stage=stage,
+                    reason=reason,
                 )
                 processing_errors.append(error)
+                if not args.dry_run:
+                    failure = record_episode_failure(
+                        failed_episodes,
+                        episode=episode,
+                        stage=stage,
+                        error=reason,
+                        failed_at=datetime.now(tz),
+                    )
+                    state_changed = True
                 run_logger.log(
-                    "episode",
+                    stage,
                     "processing failed",
                     source=episode.source_name,
                     episode=episode.title,
-                    error=error.reason,
+                    attempts=failure["attempts"] if not args.dry_run else None,
+                    retry_status=failure["status"] if not args.dry_run else None,
+                    next_retry_at=failure["next_retry_at"] if not args.dry_run else None,
+                    error=reason,
                 )
                 print(f"ERROR: {error.format()}", file=sys.stderr)
 
@@ -2122,7 +2289,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     )
                 )
                 episode_analysis_ids.append(analysis_id)
+                if record.episode.key in successful_retry_keys and record.episode.key in failed_episodes:
+                    del failed_episodes[record.episode.key]
+                    state_changed = True
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
+
+        if state_changed and not args.dry_run:
+            save_json(STATE_PATH, state)
 
         subject = build_daily_digest_subject(config, target)
         if not args.dry_run:

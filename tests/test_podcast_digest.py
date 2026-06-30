@@ -1362,9 +1362,14 @@ def test_episode_without_audio_requires_transcript_and_does_not_summarize(
 
     assert result == 0
     assert summarized is False
-    assert not pd.STATE_PATH.exists()
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    failure = state["failed_episodes"]["Good Feed:guid-description"]
+    assert failure["stage"] == "transcription"
+    assert failure["attempts"] == 1
+    assert failure["status"] == "retry_scheduled"
+    assert "Good Feed:guid-description" not in state["processed"]
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "Description Episode [episode]: Transcript is required for Episode Analysis" in digest
+    assert "Description Episode [transcription]: Transcript is required for Episode Analysis" in digest
     with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
         assert connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM daily_digest_items").fetchone()[0] == 0
@@ -1402,9 +1407,16 @@ def test_transcription_failure_with_rich_description_does_not_summarize(
 
     assert result == 0
     assert summarized is False
-    assert not pd.STATE_PATH.exists()
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    failure = state["failed_episodes"]["Good Feed:guid-fallback"]
+    assert failure["stage"] == "transcription"
+    assert failure["attempts"] == 1
+    assert failure["last_error"].startswith("Transcription failed (whisper exploded)")
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "Fallback Episode [episode]: Transcription failed (whisper exploded); transcript is required" in digest
+    assert (
+        "Fallback Episode [transcription]: Transcription failed (whisper exploded); transcript is required"
+        in digest
+    )
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_summarized"] == 0
     assert cost["errors"][0]["reason"] == (
@@ -1438,7 +1450,7 @@ def test_episode_without_transcript_or_description_requires_manual_confirmation(
     assert "Good Feed:guid-success" in state["processed"]
     assert "Good Feed:guid-empty" not in state["processed"]
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "Good Feed - Empty Episode [episode]: Transcript is required for Episode Analysis." in digest
+    assert "Good Feed - Empty Episode [transcription]: Transcript is required for Episode Analysis." in digest
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_summarized"] == 1
     assert cost["errors"][0]["episode"] == "Empty Episode"
@@ -1461,7 +1473,10 @@ def test_transcription_failure_without_description_is_manual_failure(isolated_pa
     result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert not pd.STATE_PATH.exists()
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    failure = state["failed_episodes"]["Good Feed:guid-broken-audio"]
+    assert failure["attempts"] == 1
+    assert failure["next_retry_at"] is not None
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
     assert "audio decode failed" in digest
     assert "transcript is required" in digest
@@ -1542,15 +1557,176 @@ def test_episode_failure_does_not_block_other_episode(isolated_paths, fake_opena
     assert "Good Feed:guid-success" in state["processed"]
     assert "Good Feed:guid-failed" not in state["processed"]
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "Good Feed - Failed Episode [episode]: summary exploded" in digest
+    assert "Good Feed - Failed Episode [summary]: summary exploded" in digest
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_summarized"] == 1
     assert cost["errors"][0] == {
         "source": "Good Feed",
         "episode": "Failed Episode",
-        "stage": "episode",
+        "stage": "summary",
         "reason": "summary exploded",
     }
+
+
+def test_retry_backoff_is_deterministic_and_bounded(monkeypatch):
+    monkeypatch.setenv("EPISODE_RETRY_BACKOFF_SECONDS", "60")
+    monkeypatch.setenv("EPISODE_RETRY_MAX_BACKOFF_SECONDS", "100")
+
+    assert pd.retry_delay_seconds(1) == 60
+    assert pd.retry_delay_seconds(2) == 100
+    assert pd.retry_delay_seconds(10) == 100
+
+
+def test_failed_episode_is_retried_on_a_later_date_and_cleared(
+    isolated_paths, fake_openai, monkeypatch
+):
+    episode = sample_episode("Good Feed", "Retry Episode", "guid-retry", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    failure = {
+        **pd.episode_retry_snapshot(episode),
+        "stage": "transcription",
+        "attempts": 1,
+        "last_error": "temporary timeout",
+        "last_failed_at": "2026-06-17T09:00:00+08:00",
+        "status": "retry_scheduled",
+        "next_retry_at": "2026-06-17T10:00:00+08:00",
+    }
+    pd.save_json(pd.STATE_PATH, {"processed": {}, "failed_episodes": {episode.key: failure}})
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [])
+    monkeypatch.setattr(
+        pd,
+        "transcribe_episode",
+        lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "recovered transcript",
+    )
+    monkeypatch.setattr(
+        pd,
+        "summarize_episode",
+        lambda client, ep, transcript, cost_tracker=None: "recovered analysis",
+    )
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Recovered Digest",
+    )
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+
+    result = pd.run_daily_digest(
+        sample_args(date="2026-06-18", send_email=True),
+        config,
+        ZoneInfo("Asia/Taipei"),
+    )
+    repeated_result = pd.run_daily_digest(
+        sample_args(date="2026-06-18", send_email=True),
+        config,
+        ZoneInfo("Asia/Taipei"),
+    )
+
+    assert result == 0
+    assert repeated_result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert episode.key not in state["failed_episodes"]
+    assert state["processed"][episode.key]["delivery_status"] == "delivered"
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        analyses = connection.execute(
+            "SELECT id, analysis_text FROM episode_analyses WHERE episode_key = ?",
+            (episode.key,),
+        ).fetchall()
+        item_count = connection.execute("SELECT COUNT(*) FROM daily_digest_items").fetchone()[0]
+    assert len(analyses) == 1
+    assert analyses[0][1] == "recovered analysis"
+    assert item_count == 1
+
+
+def test_retry_queue_deduplicates_when_successful_analysis_already_exists(
+    isolated_paths, fake_openai, monkeypatch
+):
+    episode = sample_episode("Good Feed", "Already Recovered", "guid-existing", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    store = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH)
+    store.save_episode_analysis(
+        pd.EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="existing transcript analysis",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T11:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+    failure = {
+        **pd.episode_retry_snapshot(episode),
+        "stage": "transcription",
+        "attempts": 1,
+        "last_error": "stale failure",
+        "last_failed_at": "2026-06-17T09:00:00+08:00",
+        "status": "retry_scheduled",
+        "next_retry_at": "2026-06-17T10:00:00+08:00",
+    }
+    pd.save_json(pd.STATE_PATH, {"processed": {}, "failed_episodes": {episode.key: failure}})
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(
+        pd,
+        "transcribe_episode",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not retry")),
+    )
+
+    result = pd.run_daily_digest(sample_args(date="2026-06-17"), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    assert episode.key not in state["failed_episodes"]
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0] == 1
+
+
+def test_exhausted_retry_stays_visible_and_is_not_selected_again(
+    isolated_paths, fake_openai, monkeypatch
+):
+    episode = sample_episode("Good Feed", "Exhausted Retry", "guid-exhausted", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    failure = {
+        **pd.episode_retry_snapshot(episode),
+        "stage": "transcription",
+        "attempts": 2,
+        "last_error": "timeout twice",
+        "last_failed_at": "2026-06-17T09:00:00+08:00",
+        "status": "retry_scheduled",
+        "next_retry_at": "2026-06-17T10:00:00+08:00",
+    }
+    pd.save_json(pd.STATE_PATH, {"processed": {}, "failed_episodes": {episode.key: failure}})
+    monkeypatch.setenv("EPISODE_RETRY_MAX_ATTEMPTS", "3")
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [])
+    attempts = 0
+
+    def fail_transcription(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("still timing out")
+
+    monkeypatch.setattr(pd, "transcribe_episode", fail_transcription)
+
+    first_result = pd.run_daily_digest(
+        sample_args(date="2026-06-18"),
+        config,
+        ZoneInfo("Asia/Taipei"),
+    )
+    second_result = pd.run_daily_digest(
+        sample_args(date="2026-06-19"),
+        config,
+        ZoneInfo("Asia/Taipei"),
+    )
+
+    assert first_result == 0
+    assert second_result == 0
+    assert attempts == 1
+    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
+    exhausted = state["failed_episodes"][episode.key]
+    assert exhausted["attempts"] == 3
+    assert exhausted["status"] == "manual_confirmation"
+    assert exhausted["next_retry_at"] is None
 
 
 def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fake_openai, monkeypatch):

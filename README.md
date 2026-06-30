@@ -203,8 +203,10 @@ docs\scheduled-delivery-validation.md
 - Episode Analysis 必須有成功 transcript；`TRANSCRIBE_AUDIO=false` 不會改用 RSS description 產生內容。
 - 壓縮音檔預設每 20 分鐘切段後轉錄；若片段仍超過大小上限，會再縮短片段。
 - 每個轉錄片段可獨立重試，成功片段不會因後續片段暫時失敗而重跑。
+- 轉錄或分析失敗的 episode 會進入持久化 retry queue，即使跨日期也會依退避時間重試；達嘗試上限後改列人工確認。
 - 模型可調整：`OPENAI_TRANSCRIBE_MODEL`、`OPENAI_SUMMARY_MODEL`。
 - 轉錄行為可調整：`TRANSCRIBE_SEGMENT_SECONDS`、`TRANSCRIBE_MAX_RETRIES`、`TRANSCRIBE_RETRY_BACKOFF_SECONDS`、`OPENAI_TRANSCRIBE_TIMEOUT_SECONDS`。
+- Episode retry 可調整：`EPISODE_RETRY_MAX_ATTEMPTS`、`EPISODE_RETRY_BACKOFF_SECONDS`、`EPISODE_RETRY_MAX_BACKOFF_SECONDS`。
 - 成本估算會寫入 `data/costs/`，實際帳單仍以 OpenAI usage dashboard 為準。
 - 每日 email 規劃顯示預估總成本與每集小計；token、模型、音檔大小等細節保留在 `data/costs/`。
 - 可用 `.env` 調整估算單價：
