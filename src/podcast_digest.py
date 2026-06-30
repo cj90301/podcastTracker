@@ -1045,9 +1045,9 @@ def call_openai_chat(
 
 def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: CostTracker | None = None) -> str:
     model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
-    source_text = transcript.strip() if transcript.strip() else episode.description
+    source_text = transcript.strip()
     if not source_text:
-        source_text = "(沒有可用文字稿或節目描述)"
+        raise RuntimeError("Transcript is required for Episode Analysis.")
 
     prompt = render_prompt_template(
         "episode_analysis_prompt",
@@ -1067,22 +1067,6 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
         cost_tracker=cost_tracker,
         purpose="episode_analysis",
     )
-
-
-def has_usable_description(episode: Episode) -> bool:
-    return bool(normalize_text(episode.description))
-
-
-def label_description_summary(summary: str, summary_source: str, transcription_error: str | None = None) -> str:
-    if summary_source == "transcript":
-        return summary
-
-    label = "[description-only]" if summary_source == "description_only" else "[description-fallback]"
-    lines = [label]
-    if transcription_error:
-        lines.append(f"Transcription error: {transcription_error}")
-    lines.append(summary)
-    return "\n".join(lines)
 
 
 def summarize_episode_for_digest(
@@ -1110,36 +1094,31 @@ def summarize_episode_for_digest(
             transcription_error = sanitize_error(exc)
             run_logger.log(
                 "transcription",
-                "transcription failed; checking description fallback",
+                "transcription failed; transcript required for episode analysis",
                 source=episode.source_name,
                 episode=episode.title,
                 error=transcription_error,
             )
 
-    if transcript.strip():
-        summary_source = "transcript"
-    elif has_usable_description(episode):
-        summary_source = "description_fallback" if transcription_error else "description_only"
-    else:
+    if not transcript.strip():
         if transcription_error:
             raise RuntimeError(
-                f"Transcription failed ({transcription_error}) and no usable RSS description; "
-                "manual confirmation required."
+                f"Transcription failed ({transcription_error}); transcript is required for Episode Analysis."
             )
-        raise RuntimeError("No transcript or usable RSS description; manual confirmation required.")
+        raise RuntimeError("Transcript is required for Episode Analysis.")
 
     run_logger.log(
         "summary",
         "summarizing episode",
         source=episode.source_name,
         episode=episode.title,
-        summary_source=summary_source,
+        summary_source="transcript",
     )
     summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
     return EpisodeSummaryResult(
-        summary=label_description_summary(summary, summary_source, transcription_error),
-        summary_source=summary_source,
-        transcription_error=transcription_error,
+        summary=summary,
+        summary_source="transcript",
+        transcription_error=None,
     )
 
 
@@ -1487,7 +1466,7 @@ def build_email_html(subject: str, body: str) -> str:
         "<title>{}</title>".format(escape(subject)),
         "<style>",
         "body { margin: 0; padding: 0; background: #f6f7fb; color: #172033; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
-        ".wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }",
+        ".wrap { max-width: 1024px; margin: 0 auto; padding: 24px 16px 40px; }",
         ".card { background: #fff; border: 1px solid #e7ebf3; border-radius: 12px; overflow: hidden; box-shadow: 0 6px 24px rgba(18, 28, 45, 0.06); }",
         ".hero { background: linear-gradient(135deg, #0f172a, #334155); color: #fff; padding: 24px 28px; }",
         ".hero h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.2; }",
@@ -1509,7 +1488,6 @@ def build_email_html(subject: str, body: str) -> str:
         "<div class=\"card\">",
         "<div class=\"hero\">",
         f"<h1>{escape(subject)}</h1>",
-        "<p>KOL 共識雷達與節目分析整理</p>",
         "</div>",
         "<div class=\"content\">",
     ]

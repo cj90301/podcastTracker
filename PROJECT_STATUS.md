@@ -73,7 +73,7 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - run log。
 - config validation。
 - RSS/source/episode failure handling。
-- description-only / description-fallback。
+- Episode Analysis transcript-only quality gate；RSS description 不作為分析內容來源。
 - state delivery metadata。
 - `--dry-run --send-email` preview。
 - OpenAI TLS 1.2 fallback：`OPENAI_FORCE_TLS12=true`。

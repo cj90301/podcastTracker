@@ -726,6 +726,8 @@ def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
     assert "<h2>KOL 共識雷達</h2>" in html
     assert "<li>AI 伺服器</li>" in html
     assert "background: #f6f7fb" in html
+    assert "max-width: 1024px" in html
+    assert "KOL 共識雷達與節目分析整理" not in html
 
 
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
@@ -1179,44 +1181,49 @@ def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, 
     assert "run_type=daily_radar" in log_text
 
 
-def test_episode_without_audio_uses_description_only_summary(isolated_paths, fake_openai, monkeypatch):
+def test_episode_without_audio_requires_transcript_and_does_not_summarize(
+    isolated_paths, fake_openai, monkeypatch
+):
     episode = sample_episode("Good Feed", "Description Episode", "guid-description", "2026-06-17")
     episode.audio_url = None
     config = sample_config()
     config["sources"] = [config["sources"][0]]
-    captured = {}
+    summarized = False
 
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
 
     def summarize_episode(client, episode, transcript, cost_tracker=None):
-        captured["transcript"] = transcript
-        return "description summary"
+        nonlocal summarized
+        summarized = True
+        return "must not be generated"
 
     monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
     monkeypatch.setattr(
         pd,
         "build_daily_digest",
-        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: episode_summaries[0][1],
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest",
     )
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert captured["transcript"] == ""
-    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
-    entry = state["processed"]["Good Feed:guid-description"]
-    assert entry["summary_source"] == "description_only"
+    assert summarized is False
+    assert not pd.STATE_PATH.exists()
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "[description-only]" in digest
-    assert "description summary" in digest
+    assert "Description Episode [episode]: Transcript is required for Episode Analysis" in digest
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM daily_digest_items").fetchone()[0] == 0
 
 
-def test_transcription_failure_falls_back_to_description(isolated_paths, fake_openai, monkeypatch):
+def test_transcription_failure_with_rich_description_does_not_summarize(
+    isolated_paths, fake_openai, monkeypatch
+):
     episode = sample_episode("Good Feed", "Fallback Episode", "guid-fallback", "2026-06-17")
     config = sample_config()
     config["sources"] = [config["sources"][0]]
-    captured = {}
+    summarized = False
 
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
 
@@ -1224,15 +1231,16 @@ def test_transcription_failure_falls_back_to_description(isolated_paths, fake_op
         raise RuntimeError("whisper exploded")
 
     def summarize_episode(client, episode, transcript, cost_tracker=None):
-        captured["transcript"] = transcript
-        return "fallback summary"
+        nonlocal summarized
+        summarized = True
+        return "must not be generated"
 
     monkeypatch.setattr(pd, "transcribe_episode", transcribe_episode)
     monkeypatch.setattr(pd, "summarize_episode", summarize_episode)
     monkeypatch.setattr(
         pd,
         "build_daily_digest",
-        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: episode_summaries[0][1],
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest",
     )
 
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
@@ -1240,18 +1248,18 @@ def test_transcription_failure_falls_back_to_description(isolated_paths, fake_op
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
-    assert captured["transcript"] == ""
-    state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
-    entry = state["processed"]["Good Feed:guid-fallback"]
-    assert entry["summary_source"] == "description_fallback"
-    assert entry["transcription_error"] == "whisper exploded"
-    assert entry["delivery_status"] == "delivered"
-    assert entry["digest_date"] == "2026-06-17"
+    assert summarized is False
+    assert not pd.STATE_PATH.exists()
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "[description-fallback]" in digest
-    assert "Transcription error: whisper exploded" in digest
+    assert "Fallback Episode [episode]: Transcription failed (whisper exploded); transcript is required" in digest
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
-    assert cost["errors"] == []
+    assert cost["episodes_summarized"] == 0
+    assert cost["errors"][0]["reason"] == (
+        "Transcription failed (whisper exploded); transcript is required for Episode Analysis."
+    )
+    with sqlite3.connect(pd.ANALYSIS_DB_PATH) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM episode_analyses").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM daily_digest_items").fetchone()[0] == 0
 
 
 def test_episode_without_transcript_or_description_requires_manual_confirmation(
@@ -1277,7 +1285,7 @@ def test_episode_without_transcript_or_description_requires_manual_confirmation(
     assert "Good Feed:guid-success" in state["processed"]
     assert "Good Feed:guid-empty" not in state["processed"]
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
-    assert "Good Feed - Empty Episode [episode]: No transcript or usable RSS description; manual confirmation required." in digest
+    assert "Good Feed - Empty Episode [episode]: Transcript is required for Episode Analysis." in digest
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_summarized"] == 1
     assert cost["errors"][0]["episode"] == "Empty Episode"
@@ -1303,12 +1311,11 @@ def test_transcription_failure_without_description_is_manual_failure(isolated_pa
     assert not pd.STATE_PATH.exists()
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
     assert "audio decode failed" in digest
-    assert "manual confirmation required" in digest
+    assert "transcript is required" in digest
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_summarized"] == 0
     assert cost["errors"][0]["reason"] == (
-        "Transcription failed (audio decode failed) and no usable RSS description; "
-        "manual confirmation required."
+        "Transcription failed (audio decode failed); transcript is required for Episode Analysis."
     )
 
 

@@ -392,6 +392,8 @@ class EpisodeAnalysisStore:
                 WHERE ea.analysis_created_at >= ?
                   AND ea.analysis_created_at <= ?
                   AND ea.analysis_created_at <= ?
+                  AND ea.summary_source = 'transcript'
+                  AND ea.transcription_error IS NULL
                 ORDER BY ea.analysis_created_at, e.podcast_source, e.title
                 """,
                 (period_start.isoformat(), period_end.isoformat(), generated_at.isoformat()),
