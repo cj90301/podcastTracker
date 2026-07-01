@@ -83,6 +83,7 @@ def test_format_episode_analyses_includes_structured_kol_radar_signals(tmp_path)
 
     formatted = format_episode_analyses(analyses)
 
+    assert "Analysis Created At: 2026/06/18 09:00:00" in formatted
     assert "Structured KOL Radar Signals:" in formatted
     assert "AI 伺服器 | stance=bullish (偏多)" in formatted
     assert "companies=台積電" in formatted
