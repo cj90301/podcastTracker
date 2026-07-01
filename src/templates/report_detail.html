@@ -46,4 +46,19 @@
     </ul>
   </div>
 </section>
+
+<section>
+  <h2>Source References</h2>
+  <ul class="reference-list">
+  {% for ref in references %}
+    <li>
+      <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
+      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }} · {{ ref.mention_type }}</span>
+      <p>{{ ref.evidence_snippet }}</p>
+    </li>
+  {% else %}
+    <li class="muted">尚無來源參照</li>
+  {% endfor %}
+  </ul>
+</section>
 {% endblock %}

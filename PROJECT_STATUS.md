@@ -1,6 +1,6 @@
 # Project Status
 
-更新日期：2026-06-25
+更新日期：2026-06-26
 
 ## 專案目標
 
@@ -17,7 +17,7 @@
 
 NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共識雷達主線。
 
-目前狀態：**Stage 2 每日 KOL 共識雷達 Email 已完成主要功能；Stage 3.5 本機 SQLite / Web Viewer 已支援 Daily Digest、Episode Analysis、Synthesis Report 的主要查詢路徑；single-episode runtime persistence、artifact backfill、週一/週四題材熱度與共識報告核心生成也已補齊。下一步應擴充 KOL radar signal 的網站瀏覽，並驗證排程交付。**
+目前狀態：**Stage 2 每日 KOL 共識雷達 Email 已完成主要功能；Stage 3.5 本機 SQLite / Web Viewer 已支援 Daily Digest、Episode Analysis、Synthesis Report，以及依 KOL radar signals 瀏覽 topic/company/source/episode 的主要查詢路徑；single-episode runtime persistence、artifact backfill、週一/週四題材熱度與共識報告核心生成也已補齊。#50 已補上排程註冊、scheduled synthesis dry-run/email delivery 與 7 天驗收 checklist；下一步是實機註冊 Windows Task Scheduler 並連續觀察 7 天。**
 
 ## 已完成重點
 
@@ -31,9 +31,11 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - #53 已完成 `--latest-only` runtime 寫入 SQLite。
 - #54 已完成 single-episode analysis artifacts backfill。
 - #48 已完成 Monday/Thursday Topic Heat and Consensus Reports 核心功能：使用 `kol_radar_signals` 聚合題材熱度、共識程度、語氣分布、共同公司、來源參照，並把 common topics/companies 寫回 mentions。
-- 目前完整測試：`76 passed, 1 warning`。
+- #49 已完成 Local Web Viewer 的 KOL radar browsing：首頁入口、topic/company signal 聚合、podcast source list/detail、episode signal 區塊、report source references。
+- #50 已完成排程交付驗證支援：daily radar 與 Monday/Thursday synthesis 分離註冊、synthesis dry-run 不呼叫 OpenAI/SMTP/DB 寫入、synthesis `--send-email` delivery、run log run_type、7 天驗收文件。
+- 目前完整測試：`81 passed, 1 warning`。
 
-## 已完成 GitHub Issues
+## 已完成 GitHub Issues / 功能
 
 - #45 Verify KOL radar baseline after latest master sync
 - #46 Add structured Episode Analysis extraction for KOL radar signals
@@ -43,11 +45,14 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 - #52 Show Daily Digests in the Local Web Viewer
 - #53 Persist Single-Episode Analyses at Runtime
 - #54 Backfill Single-Episode Analysis Artifacts Into SQLite
+- #49 Expose KOL radar browsing in the local web viewer
+- #50 Validate scheduled delivery for daily radar and Monday Thursday reports
+
+注意：2026-06-26 查詢 GitHub 時，#45、#46、#47、#48、#51、#52、#53、#54 的功能在本地已完成，但 GitHub issue 仍顯示 open / ready-for-agent，尚未同步關閉。#49、#50 也已在本地完成，GitHub issue 尚未同步關閉。
 
 ## 待做 GitHub Issues
 
-- #49 Expose KOL radar browsing in the local web viewer
-- #50 Validate scheduled delivery for daily radar and Monday Thursday reports
+- 實機 Windows Task Scheduler 連續 7 天觀察仍需人工執行與紀錄。
 
 ## Stage 狀態
 
@@ -125,9 +130,9 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 
 待做：
 
-- #49 擴充網站依 `kol_radar_signals` 瀏覽，不只依 report-level mentions。
-- #50 驗證 daily radar 與 Monday/Thursday reports 的排程交付。
-- podcast/source 瀏覽頁。
+- #49 已擴充網站依 `kol_radar_signals` 瀏覽，不只依 report-level mentions。
+- #50 已補齊 daily radar 與 Monday/Thursday reports 的排程註冊、dry-run 與驗收文件；實機 7 天觀察待人工執行。
+- podcast/source 後續進階瀏覽與比較頁。
 
 ## 資料表狀態
 
@@ -170,9 +175,9 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 
 ## 下一步建議
 
-1. 實作 #49：網站依題材、公司、節目瀏覽 `kol_radar_signals`，不只依 report-level mentions。
-2. 實作 #50：驗證 daily radar 與 Monday/Thursday reports 的正式排程交付。
-3. 補 podcast/source 瀏覽頁。
+1. 實機執行 `.\scripts\Register-PodcastDigestTask.ps1` 註冊排程，依 `docs\scheduled-delivery-validation.md` 連續觀察 7 天。
+2. 同步整理 GitHub issue 狀態：已完成但仍 open 的 #45、#46、#47、#48、#49、#50、#51、#52、#53、#54 應在確認後關閉或加註完成紀錄。
+3. 補 podcast/source 的後續進階瀏覽，例如依 source 比較題材變化。
 
 ## 驗證指令
 
@@ -183,7 +188,7 @@ NotebookLM 精簡稿與 HTML email 美化仍是 nice-to-have，不阻塞 KOL 共
 結果：
 
 ```text
-76 passed, 1 warning
+81 passed, 1 warning
 ```
 
 目前 warning：

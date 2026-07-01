@@ -6,7 +6,7 @@
 {% for company in companies %}
   <li>
     <a href="/companies/{{ company.name }}">{{ company.display_name }}</a>
-    <span>{{ company.source_count }} sources / {{ company.episode_count }} episodes</span>
+    <span>{{ company.source_count }} sources / {{ company.episode_count }} episodes{% if company.signal_count is defined %} / {{ company.signal_count }} signals{% endif %}</span>
   </li>
 {% else %}
   <li class="muted">尚無公司資料</li>

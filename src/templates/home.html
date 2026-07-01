@@ -39,4 +39,30 @@
     </div>
   </section>
 {% endif %}
+
+<section class="summary">
+  <h2>瀏覽入口</h2>
+  <ul class="item-list compact-list">
+    <li><a href="/reports">歷史報告</a><span>Topic Heat and Consensus Report</span></li>
+    <li><a href="/daily-digests">每日 Digest</a><span>Daily KOL Consensus Radar</span></li>
+    <li><a href="/analyses">歷史分析結果</a><span>Episode Analysis</span></li>
+    <li><a href="/topics">題材</a><span>KOL radar topic signals</span></li>
+    <li><a href="/companies">公司</a><span>KOL radar company signals</span></li>
+    <li><a href="/sources">Podcast Sources</a><span>依節目來源瀏覽分析與 signal</span></li>
+  </ul>
+</section>
+
+<section class="summary">
+  <h2>Podcast Sources</h2>
+  <ul class="item-list">
+  {% for source in sources %}
+    <li>
+      <a href="/sources/{{ source.name }}">{{ source.name }}</a>
+      <span>{{ source.episode_count }} episodes / {{ source.topic_count }} topics / {{ source.company_count }} companies</span>
+    </li>
+  {% else %}
+    <li class="muted">尚無 Podcast Source 資料</li>
+  {% endfor %}
+  </ul>
+</section>
 {% endblock %}

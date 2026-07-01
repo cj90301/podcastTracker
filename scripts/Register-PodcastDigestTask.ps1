@@ -1,7 +1,11 @@
 param(
-    [string]$TaskName = "Podcast Finance Digest",
+    [string]$TaskName = "Podcast Finance Digest Daily Radar",
+    [string]$SynthesisTaskName = "Podcast Finance Digest Synthesis Reports",
     [string]$PythonPath = "",
-    [string]$Time = "21:30"
+    [string]$DailyTime = "07:00",
+    [string]$SynthesisTime = "08:00",
+    [ValidateSet("All", "Daily", "Synthesis")]
+    [string]$Mode = "All"
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,9 +23,36 @@ if (-not (Test-Path $PythonPath)) {
 }
 
 $ScriptPath = Join-Path $Root "src\podcast_digest.py"
-$Action = New-ScheduledTaskAction -Execute $PythonPath -Argument "`"$ScriptPath`"" -WorkingDirectory $Root
-$Trigger = New-ScheduledTaskTrigger -Daily -At $Time
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun
 
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description "Daily Podcast finance digest email" -Force
-Write-Host "Registered scheduled task '$TaskName' at $Time."
+if ($Mode -in @("All", "Daily")) {
+    $DailyAction = New-ScheduledTaskAction `
+        -Execute $PythonPath `
+        -Argument "`"$ScriptPath`" --send-email" `
+        -WorkingDirectory $Root
+    $DailyTrigger = New-ScheduledTaskTrigger -Daily -At $DailyTime
+    Register-ScheduledTask `
+        -TaskName $TaskName `
+        -Action $DailyAction `
+        -Trigger $DailyTrigger `
+        -Settings $Settings `
+        -Description "Daily KOL Consensus Radar email delivery" `
+        -Force
+    Write-Host "Registered daily radar task '$TaskName' at $DailyTime."
+}
+
+if ($Mode -in @("All", "Synthesis")) {
+    $SynthesisAction = New-ScheduledTaskAction `
+        -Execute $PythonPath `
+        -Argument "`"$ScriptPath`" --generate-synthesis scheduled --send-email" `
+        -WorkingDirectory $Root
+    $SynthesisTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Thursday -At $SynthesisTime
+    Register-ScheduledTask `
+        -TaskName $SynthesisTaskName `
+        -Action $SynthesisAction `
+        -Trigger $SynthesisTrigger `
+        -Settings $Settings `
+        -Description "Monday and Thursday Topic Heat and Consensus Report email delivery" `
+        -Force
+    Write-Host "Registered synthesis report task '$SynthesisTaskName' on Monday/Thursday at $SynthesisTime."
+}

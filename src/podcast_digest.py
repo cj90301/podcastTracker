@@ -30,11 +30,13 @@ from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
 from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_period
+from synthesis_reports import build_email_subject as build_synthesis_email_subject
 from synthesis_reports import extract_mentions_with_model, generate_scheduled_synthesis_report
 from text_utils import normalize_text
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
+SOURCE_ENGLISH_NAMES_PATH = ROOT / "config" / "source_english_names.json"
 PROMPT_YAML_PATH = ROOT / "config" / "analysis_prompts.yaml"
 PROMPT_YAML_EXAMPLE_PATH = ROOT / "config" / "analysis_prompts.yaml.example"
 PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
@@ -96,7 +98,7 @@ class CostTracker:
             }
         )
 
-    def add_chat(self, *, model: str, usage) -> None:
+    def add_chat(self, *, model: str, usage, purpose: str = "chat") -> None:
         input_tokens = getattr(usage, "prompt_tokens", None) if usage else None
         output_tokens = getattr(usage, "completion_tokens", None) if usage else None
         total_tokens = getattr(usage, "total_tokens", None) if usage else None
@@ -111,6 +113,7 @@ class CostTracker:
         self.chat_calls.append(
             {
                 "model": model,
+                "purpose": purpose,
                 "prompt_tokens": input_tokens,
                 "completion_tokens": output_tokens,
                 "total_tokens": total_tokens,
@@ -125,10 +128,17 @@ class CostTracker:
             item["estimated_usd"] or 0 for item in self.transcriptions
         )
         chat_total = sum(item["estimated_usd"] or 0 for item in self.chat_calls)
+        chat_totals_by_purpose: dict[str, float] = {}
+        for item in self.chat_calls:
+            purpose = item.get("purpose") or "chat"
+            chat_totals_by_purpose[purpose] = chat_totals_by_purpose.get(purpose, 0.0) + (item["estimated_usd"] or 0)
         return {
             "transcription_estimated_usd": round(transcription_total, 6),
             "chat_estimated_usd": round(chat_total, 6),
             "total_estimated_usd": round(transcription_total + chat_total, 6),
+            "chat_estimated_usd_by_purpose": {
+                purpose: round(total, 6) for purpose, total in sorted(chat_totals_by_purpose.items())
+            },
             "transcriptions": self.transcriptions,
             "chat_calls": self.chat_calls,
             "pricing": {
@@ -212,7 +222,8 @@ def create_openai_client():
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.maximum_version = ssl.TLSVersion.TLSv1_2
-    http_client = httpx.Client(verify=context, timeout=20.0)
+    timeout_seconds = env_float("OPENAI_TIMEOUT_SECONDS", "120")
+    http_client = httpx.Client(verify=context, timeout=timeout_seconds)
     return OpenAI(http_client=http_client, max_retries=1)
 
 
@@ -355,6 +366,16 @@ def render_prompt_template(template_key: str, **values: object) -> str:
         raise RuntimeError(f"Prompt template {template_key} references unknown placeholder: {exc}") from exc
 
 
+def parse_bcc_recipients(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [address.strip() for address in value.split(",") if address.strip()]
+    if isinstance(value, list) and all(isinstance(address, str) and address.strip() for address in value):
+        return [address.strip() for address in value]
+    raise ValueError("email.bcc must be a comma-separated string or an array of non-empty strings.")
+
+
 def validate_config(config: dict) -> None:
     errors: list[str] = []
 
@@ -379,6 +400,10 @@ def validate_config(config: dict) -> None:
         recipient = email.get("recipient")
         if not isinstance(recipient, str) or not recipient.strip():
             errors.append("email.recipient must be a non-empty string.")
+        try:
+            parse_bcc_recipients(email.get("bcc"))
+        except ValueError as exc:
+            errors.append(str(exc))
 
     sources = config.get("sources")
     if not isinstance(sources, list) or not sources:
@@ -775,6 +800,27 @@ def episode_slug(episode: Episode) -> str:
     return safe_filename(f"{episode.source_name}-{episode.title}").lower()
 
 
+def load_source_english_names(path: Path | None = None) -> dict[str, str]:
+    path = path or SOURCE_ENGLISH_NAMES_PATH
+    if not path.exists():
+        return {}
+    payload = load_json(path, {})
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"Source English names config must be a JSON object: {path}")
+    return {str(source): str(english_name) for source, english_name in payload.items()}
+
+
+def source_english_slug(source_name: str, source_names: dict[str, str] | None = None) -> str:
+    if source_names is None:
+        source_names = load_source_english_names()
+    configured_name = source_names.get(source_name, source_name)
+    return safe_filename(configured_name).lower()
+
+
+def episode_analysis_filename_stem(episode: Episode, source_names: dict[str, str] | None = None) -> str:
+    return f"{source_english_slug(episode.source_name, source_names)}-{episode.pub_dt.date().isoformat()}"
+
+
 def write_cost_report(
     path: Path,
     *,
@@ -816,6 +862,8 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
             bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
             slug = episode_slug(episode)
+            source_names = load_source_english_names()
+            analysis_stem = episode_analysis_filename_stem(episode, source_names)
 
             AUDIO_DIR.mkdir(parents=True, exist_ok=True)
             COMPRESSED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
@@ -826,7 +874,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             audio_path = AUDIO_DIR / f"{slug}.mp3"
             compressed_path = COMPRESSED_AUDIO_DIR / f"{slug}-mono-{bitrate}.mp3"
             transcript_path = TRANSCRIPT_DIR / f"{slug}-transcript.txt"
-            analysis_path = OUTPUT_DIR / f"{slug}-analysis.txt"
+            analysis_path = OUTPUT_DIR / f"{analysis_stem}-analysis.txt"
             cost_path = COST_DIR / f"{slug}-cost.json"
 
             print(f"Latest episode: {episode.source_name} - {episode.title}")
@@ -974,6 +1022,7 @@ def call_openai_chat(
     messages: list[dict],
     temperature: float = 0.2,
     cost_tracker: CostTracker | None = None,
+    purpose: str = "chat",
 ) -> str:
     backend = os.getenv("OPENAI_CHAT_BACKEND", "auto").lower()
     if backend == "powershell":
@@ -986,7 +1035,7 @@ def call_openai_chat(
             temperature=temperature,
         )
         if cost_tracker:
-            cost_tracker.add_chat(model=model, usage=getattr(response, "usage", None))
+            cost_tracker.add_chat(model=model, usage=getattr(response, "usage", None), purpose=purpose)
         return response.choices[0].message.content or ""
     except Exception as exc:
         if backend == "auto" and "Connection error" in str(exc):
@@ -1016,6 +1065,7 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
         ],
         temperature=0.2,
         cost_tracker=cost_tracker,
+        purpose="episode_analysis",
     )
 
 
@@ -1093,8 +1143,112 @@ def summarize_episode_for_digest(
     )
 
 
+def build_daily_digest_input(
+    *,
+    target: date,
+    episode_summaries: list[tuple[Episode, str]],
+    checked_sources: list[str] | None = None,
+    no_new_sources: list[str] | None = None,
+    processing_errors: list[ProcessingError] | None = None,
+) -> str:
+    checked_sources = checked_sources or []
+    no_new_sources = no_new_sources or []
+    processing_errors = processing_errors or []
+    sections = [f"Daily Digest target date: {target.isoformat()}"]
+    if checked_sources:
+        sections.extend(["", "Checked Podcast Sources:", *[f"- {source}" for source in checked_sources]])
+    if no_new_sources:
+        sections.extend(["", "Podcast Sources with no new episodes:", *[f"- {source}" for source in no_new_sources]])
+    if processing_errors:
+        sections.extend(["", "Processing errors:", *[f"- {error.format()}" for error in processing_errors]])
+    if episode_summaries:
+        sections.extend(["", "Episode Analyses:"])
+        for index, (episode, summary) in enumerate(episode_summaries, start=1):
+            sections.extend(
+                [
+                    "",
+                    f"## Episode Analysis {index}",
+                    f"Podcast Source: {episode.source_name}",
+                    f"Episode: {episode.title}",
+                    f"Published At: {episode.pub_dt.isoformat()}",
+                    f"Episode Link: {episode.link or 'unavailable'}",
+                    "",
+                    summary.strip(),
+                ]
+            )
+    else:
+        sections.extend(["", "Episode Analyses:", "- none"])
+    return "\n".join(sections).rstrip()
+
+
 def build_daily_digest(
     client,
+    target: date,
+    episode_summaries: list[tuple[Episode, str]],
+    cost_tracker: CostTracker | None = None,
+    checked_sources: list[str] | None = None,
+    no_new_sources: list[str] | None = None,
+    processing_errors: list[ProcessingError] | None = None,
+    run_logger: RunLogger | None = None,
+) -> str:
+    if not episode_summaries:
+        return build_local_daily_digest(
+            target,
+            episode_summaries,
+            cost_tracker=cost_tracker,
+            checked_sources=checked_sources,
+            no_new_sources=no_new_sources,
+            processing_errors=processing_errors,
+        )
+
+    try:
+        prompt = render_prompt_template(
+            "daily_digest_prompt",
+            target_iso=target.isoformat(),
+            joined=build_daily_digest_input(
+                target=target,
+                episode_summaries=episode_summaries,
+                checked_sources=checked_sources,
+                no_new_sources=no_new_sources,
+                processing_errors=processing_errors,
+            ),
+        )
+        model = os.getenv("OPENAI_DAILY_DIGEST_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+        return call_openai_chat(
+            client,
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You synthesize Daily Digest artifacts from Episode Analysis inputs. Use only the provided content.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+            cost_tracker=cost_tracker,
+            purpose="daily_digest",
+        ).strip()
+    except Exception as exc:
+        reason = sanitize_error(exc)
+        if run_logger:
+            run_logger.log("digest", "daily digest model synthesis failed; using local fallback", error=reason)
+        fallback = build_local_daily_digest(
+            target,
+            episode_summaries,
+            cost_tracker=cost_tracker,
+            checked_sources=checked_sources,
+            no_new_sources=no_new_sources,
+            processing_errors=processing_errors,
+        )
+        return (
+            f"# Daily Digest fallback used - {target.isoformat()}\n\n"
+            "Model-generated Daily Digest synthesis failed, so this artifact was assembled locally from "
+            f"Episode Analyses.\n\nFailure reason: {reason}\n\n"
+            f"{fallback}"
+        ).strip()
+
+
+def build_local_daily_digest(
     target: date,
     episode_summaries: list[tuple[Episode, str]],
     cost_tracker: CostTracker | None = None,
@@ -1275,6 +1429,7 @@ def send_email(config: dict, subject: str, body: str) -> None:
     password = os.getenv("SMTP_PASSWORD")
     sender = os.getenv("MAIL_FROM") or user
     recipient = config["email"]["recipient"]
+    bcc_recipients = parse_bcc_recipients(config["email"].get("bcc"))
 
     missing = [name for name, value in {
         "SMTP_USER": user,
@@ -1286,7 +1441,7 @@ def send_email(config: dict, subject: str, body: str) -> None:
 
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
-        message = build_email_message(sender, recipient, subject, body)
+        message = build_email_message(sender, recipient, subject, body, bcc_recipients=bcc_recipients)
         smtp.send_message(message)
 
 
@@ -1294,10 +1449,19 @@ def encode_email_header(value: str) -> str:
     return Header(value, "utf-8").encode()
 
 
-def build_email_message(sender: str, recipient: str, subject: str, body: str) -> EmailMessage:
+def build_email_message(
+    sender: str,
+    recipient: str,
+    subject: str,
+    body: str,
+    *,
+    bcc_recipients: list[str] | None = None,
+) -> EmailMessage:
     message = EmailMessage(policy=SMTP)
     message["From"] = sender
     message["To"] = recipient
+    if bcc_recipients:
+        message["Bcc"] = ", ".join(bcc_recipients)
     message["Subject"] = encode_email_header(subject)
     message.set_content(body, charset="utf-8")
     message.add_alternative(build_email_html(subject, body), subtype="html", charset="utf-8")
@@ -1305,9 +1469,7 @@ def build_email_message(sender: str, recipient: str, subject: str, body: str) ->
 
 
 def build_daily_digest_subject(config: dict, target: date) -> str:
-    prefix = str(config["email"].get("subject_prefix", "[Podcast Digest]"))
-    ascii_prefix = normalize_ascii_text(prefix) or "[Podcast Digest]"
-    return f"{ascii_prefix} KOL Consensus Radar {target.isoformat()}"
+    return f"財經Podcast追蹤器 {target.isoformat()}"
 
 
 def normalize_ascii_text(value: str) -> str:
@@ -1460,9 +1622,10 @@ def send_telegram_file(file_path: Path, caption: str = "") -> None:
         raise RuntimeError(description)
 
 
-def create_run_logger(target: date) -> RunLogger:
+def create_run_logger(target: date, run_kind: str = "run") -> RunLogger:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return RunLogger(LOG_DIR / f"{target.isoformat()}-{timestamp}.log")
+    safe_kind = re.sub(r"[^A-Za-z0-9_.-]+", "-", run_kind).strip("-") or "run"
+    return RunLogger(LOG_DIR / f"{target.isoformat()}-{safe_kind}-{timestamp}.log")
 
 
 def parse_args() -> argparse.Namespace:
@@ -1523,46 +1686,111 @@ def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> Synthe
 def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
     period = synthesis_period_from_args(args, tz)
     store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
-    cost_tracker = CostTracker()
-    prompts = load_prompt_templates()
-    model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
-
-    def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
-        return call_openai_chat(
-            create_openai_client(),
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            cost_tracker=cost_tracker,
+    run_logger = create_run_logger(period.generated_at.date(), f"scheduled-synthesis-{period.report_type}")
+    try:
+        run_logger.log(
+            "start",
+            "scheduled synthesis run started",
+            run_type="scheduled_synthesis",
+            report_type=period.report_type,
+            period_start=period.period_start.isoformat(),
+            period_end=period.period_end.isoformat(),
+            generated_at=period.generated_at.isoformat(),
+            dry_run=args.dry_run,
+            send_email=args.send_email,
         )
+        if args.dry_run:
+            analyses = (
+                store.list_episode_analyses(
+                    period_start=period.period_start,
+                    period_end=period.period_end,
+                    generated_at=period.generated_at,
+                )
+                if ANALYSIS_DB_PATH.exists()
+                else []
+            )
+            subject = build_synthesis_email_subject(period)
+            print("\n--- DRY RUN SCHEDULED SYNTHESIS ---\n")
+            print(f"Report Type: {period.report_type}")
+            print(f"Period: {period.period_start.isoformat()} to {period.period_end.isoformat()}")
+            print(f"Generated At: {period.generated_at.isoformat()}")
+            print(f"Input Analysis Count: {len(analyses)}")
+            if args.send_email:
+                print("\n--- DRY RUN SYNTHESIS EMAIL PREVIEW ---\n")
+                recipient_configured = bool(load_json(args.config, default={}).get("email", {}).get("recipient"))
+                print(f"Recipient Configured: {recipient_configured}")
+                print(f"Subject: {subject}")
+                print("Body: scheduled synthesis report would be generated and sent in a non-dry-run.")
+            print(f"Run log written to {run_logger.path}")
+            run_logger.log(
+                "finish",
+                "scheduled synthesis dry run completed",
+                input_analysis_count=len(analyses),
+            )
+            return 0
 
-    def mention_extractor(*, analyses, website_markdown):
-        return extract_mentions_with_model(
+        cost_tracker = CostTracker()
+        prompts = load_prompt_templates()
+        model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
+
+        def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
+            return call_openai_chat(
+                create_openai_client(),
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                cost_tracker=cost_tracker,
+            )
+
+        def mention_extractor(*, analyses, website_markdown):
+            return extract_mentions_with_model(
+                client=None,
+                chat=synthesis_chat,
+                model=model,
+                analyses=analyses,
+                website_markdown=website_markdown,
+                cost_tracker=cost_tracker,
+            )
+
+        result = generate_scheduled_synthesis_report(
             client=None,
+            store=store,
+            period=period,
+            output_dir=SYNTHESIS_OUTPUT_DIR,
+            prompts=prompts,
             chat=synthesis_chat,
             model=model,
-            analyses=analyses,
-            website_markdown=website_markdown,
             cost_tracker=cost_tracker,
+            mention_extractor=mention_extractor,
         )
-
-    result = generate_scheduled_synthesis_report(
-        client=None,
-        store=store,
-        period=period,
-        output_dir=SYNTHESIS_OUTPUT_DIR,
-        prompts=prompts,
-        chat=synthesis_chat,
-        model=model,
-        cost_tracker=cost_tracker,
-        mention_extractor=mention_extractor,
-    )
-    print(
-        "Synthesis report written: "
-        f"status={result.status} id={result.report_id} "
-        f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
-    )
-    return 0
+        run_logger.log(
+            "synthesis",
+            "scheduled synthesis report generated",
+            status=result.status,
+            report_id=result.report_id,
+            input_analysis_count=result.input_analysis_count,
+            output_path=result.output_path,
+        )
+        if args.send_email:
+            config = load_json(args.config, default={})
+            run_logger.log("email", "sending scheduled synthesis email", recipient_configured=True)
+            try:
+                send_email(config, result.email_subject, result.email_markdown)
+            except Exception as exc:
+                run_logger.log("email", "scheduled synthesis email delivery failed", error=sanitize_error(exc))
+                raise
+            run_logger.log("email", "scheduled synthesis email delivered")
+            print(f"Synthesis email sent to {config['email']['recipient']}")
+        print(
+            "Synthesis report written: "
+            f"status={result.status} id={result.report_id} "
+            f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
+        )
+        print(f"Run log written to {run_logger.path}")
+        run_logger.log("finish", "scheduled synthesis run completed", status=result.status)
+        return 0
+    finally:
+        run_logger.close()
 
 
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
@@ -1578,9 +1806,16 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
     output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
     cost_path = COST_DIR / f"{target.isoformat()}.json"
 
-    run_logger = create_run_logger(target)
+    run_logger = create_run_logger(target, "daily-radar")
     with contextlib.closing(run_logger):
-        run_logger.log("start", "daily digest run started", target_date=target.isoformat(), dry_run=args.dry_run)
+        run_logger.log(
+            "start",
+            "daily digest run started",
+            run_type="daily_radar",
+            target_date=target.isoformat(),
+            dry_run=args.dry_run,
+            send_email=args.send_email,
+        )
         state = load_json(STATE_PATH, default={"processed": {}})
         processed = state.setdefault("processed", {})
 
@@ -1706,6 +1941,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 checked_sources=checked_sources,
                 no_new_sources=no_new_sources,
                 processing_errors=processing_errors,
+                run_logger=run_logger,
             )
         else:
             digest = build_daily_digest(
@@ -1716,6 +1952,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 checked_sources=checked_sources,
                 no_new_sources=no_new_sources,
                 processing_errors=processing_errors,
+                run_logger=run_logger,
             )
         if processing_errors and "## 失敗需人工確認" not in digest:
             digest += "\n\n## 失敗需人工確認\n" + "\n".join(f"- {error.format()}" for error in processing_errors)
@@ -1804,10 +2041,11 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 0
 
         if args.send_email:
-            run_logger.log("email", "sending email", recipient=config["email"]["recipient"])
+            run_logger.log("email", "sending daily radar email", recipient_configured=True)
             try:
                 send_email(config, subject, digest)
             except Exception:
+                run_logger.log("email", "daily radar email delivery failed")
                 EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
                     digest_date=target.isoformat(),
                     email_status="failed",

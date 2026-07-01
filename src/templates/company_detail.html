@@ -10,5 +10,51 @@
   <p>{{ company.aliases | join(", ") if company.aliases else "目前沒有 alias 候選" }}</p>
   <p class="muted">第一版網站只讀，alias 修正請在設定或程式中維護。</p>
 </section>
+
+<dl class="meta-grid">
+  <div><dt>Sources</dt><dd>{{ company.source_count }}</dd></div>
+  <div><dt>Episodes</dt><dd>{{ company.episode_count }}</dd></div>
+  <div><dt>Signals</dt><dd>{{ company.signal_count if company.signal_count is defined else 0 }}</dd></div>
+  <div><dt>Reports</dt><dd>{{ company.report_count if company.report_count is defined else 0 }}</dd></div>
+</dl>
+
+<section class="columns">
+  <div class="summary">
+    <h2>相關題材</h2>
+    <ul class="item-list compact-list">
+    {% for topic in company.related_topics %}
+      <li><a href="/topics/{{ topic }}">{{ topic }}</a></li>
+    {% else %}
+      <li class="muted">尚無相關題材</li>
+    {% endfor %}
+    </ul>
+  </div>
+  <div class="summary">
+    <h2>提及歷史</h2>
+    <ul class="item-list compact-list">
+    {% for item in company.history %}
+      <li>{{ item.date }}<span>{{ item.count }} signals</span></li>
+    {% else %}
+      <li class="muted">尚無 signal history</li>
+    {% endfor %}
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>單集 Radar Signals</h2>
+  <ul class="reference-list">
+  {% for ref in company.signal_source_references %}
+    <li>
+      <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
+      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }}{% if ref.topic %} · {{ ref.topic }}{% endif %}</span>
+      <p>{{ ref.evidence_snippet or ref.context }}</p>
+    </li>
+  {% else %}
+    <li class="muted">尚無單集 radar signal</li>
+  {% endfor %}
+  </ul>
+</section>
+
 {% include "_source_references.html" with context %}
 {% endblock %}

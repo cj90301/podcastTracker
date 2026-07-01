@@ -6,7 +6,7 @@
 {% for topic in topics %}
   <li>
     <a href="/topics/{{ topic.name }}">{{ topic.display_name }}</a>
-    <span>{{ topic.source_count }} sources / {{ topic.episode_count }} episodes</span>
+    <span>{{ topic.source_count }} sources / {{ topic.episode_count }} episodes{% if topic.signal_count is defined %} / {{ topic.signal_count }} signals{% endif %}</span>
   </li>
 {% else %}
   <li class="muted">尚無題材資料</li>

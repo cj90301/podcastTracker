@@ -13,6 +13,38 @@
   <div><dt>Digest Path</dt><dd>{{ analysis.digest_path or "未記錄" }}</dd></div>
   <div><dt>Cost Path</dt><dd>{{ analysis.cost_path or "未記錄" }}</dd></div>
 </dl>
+
+<section class="columns">
+  <div class="summary">
+    <h2>題材 Signals</h2>
+    <ul class="item-list compact-list">
+    {% for topic in analysis.radar_signals.topics %}
+      <li>
+        <a href="/topics/{{ topic.name }}">{{ topic.name }}</a>
+        <span>{{ topic.stance_label or topic.stance or "未記錄" }}</span>
+        {% if topic.thesis %}<p>{{ topic.thesis }}</p>{% endif %}
+      </li>
+    {% else %}
+      <li class="muted">尚無題材 signal</li>
+    {% endfor %}
+    </ul>
+  </div>
+  <div class="summary">
+    <h2>公司 Signals</h2>
+    <ul class="item-list compact-list">
+    {% for company in analysis.radar_signals.companies %}
+      <li>
+        <a href="/companies/{{ company.name }}">{{ company.name }}</a>
+        <span>{{ company.topic or "未記錄題材" }}</span>
+        {% if company.context %}<p>{{ company.context }}</p>{% endif %}
+      </li>
+    {% else %}
+      <li class="muted">尚無公司 signal</li>
+    {% endfor %}
+    </ul>
+  </div>
+</section>
+
 <section class="content">
   {{ analysis.analysis_text | markdown }}
 </section>

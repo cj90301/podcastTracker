@@ -16,6 +16,35 @@ from podcast_models import Episode
 from web_app import create_app
 
 
+RADAR_METADATA = {
+    "kol_radar_signals": {
+        "schema_version": 1,
+        "topics": [
+            {
+                "name": "AI Server",
+                "stance": "bullish",
+                "stance_label": "偏多",
+                "thesis": "AI server demand remains strong",
+                "risks": ["supply chain bottleneck"],
+                "companies": ["台積電"],
+                "industries": ["半導體"],
+                "macro_keywords": ["利率"],
+                "evidence": "AI server demand remains strong with 台積電 support",
+            }
+        ],
+        "companies": [
+            {
+                "name": "台積電",
+                "topic": "AI Server",
+                "context": "TSMC benefits from AI server demand",
+            }
+        ],
+        "industries": ["半導體"],
+        "macro_keywords": ["利率"],
+    }
+}
+
+
 def client_for(db_path: Path):
     from fastapi.testclient import TestClient
 
@@ -47,6 +76,7 @@ def seed_completed_report(db_path: Path) -> int:
             prompt_version="episode-v1",
             model="gpt-episode",
             cost_path=Path("data/costs/2026-06-18.json"),
+            metadata=RADAR_METADATA,
         )
     )
     report_id = store.save_synthesis_report(
@@ -242,20 +272,36 @@ def test_seeded_report_episode_company_and_topic_pages(tmp_path):
     episode = client.get("/episodes/1")
     company = client.get("/companies/%E5%8F%B0%E7%A9%8D%E9%9B%BB")
     topic = client.get("/topics/AI%20Server")
+    sources = client.get("/sources")
+    source = client.get("/sources/Feed%20A")
 
     assert "週一 Podcast 綜整" in home.text
+    assert "Podcast Sources" in home.text
     assert "Episode A" in analyses.text
     assert "/episodes/1" in analyses.text
     assert "Feed A" in analyses.text
     assert "completed" in report.text
     assert "gpt-synthesis" in report.text
+    assert "Source References" in report.text
     assert "台積電" in report.text
     assert "AI server demand" in episode.text
     assert "episode-v1" in episode.text
+    assert "題材 Signals" in episode.text
+    assert "公司 Signals" in episode.text
     assert "TSMC" in company.text
     assert "Episode A" in company.text
+    assert "AI Server" in company.text
+    assert "TSMC benefits from AI server demand" in company.text
     assert "AI Server" in topic.text
     assert "Episode A" in topic.text
+    assert "偏多" in topic.text
+    assert "半導體" in topic.text
+    assert "利率" in topic.text
+    assert sources.status_code == 200
+    assert "Feed A" in sources.text
+    assert source.status_code == 200
+    assert "AI Server" in source.text
+    assert "台積電" in source.text
 
 
 def test_report_pages_show_empty_and_failed_states(tmp_path):

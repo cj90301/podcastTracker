@@ -48,6 +48,7 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
                 "latest": latest,
                 "topics": mentions["topics"][:5],
                 "companies": mentions["companies"][:10],
+                "sources": web_queries.list_sources(db_path)[:10],
             },
         )
 
@@ -72,7 +73,12 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
         if not report:
             raise HTTPException(status_code=404, detail="Report not found")
         mentions = web_queries.report_mentions(db_path, report_id)
-        return render(request, "report_detail.html", {"report": report, "mentions": mentions})
+        references = web_queries.mention_rows(db_path, report_id=report_id)
+        return render(
+            request,
+            "report_detail.html",
+            {"report": report, "mentions": mentions, "references": references},
+        )
 
     @app.get("/analyses", response_class=HTMLResponse)
     def analyses(request: Request):
@@ -106,6 +112,17 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found")
         return render(request, "topic_detail.html", {"topic": topic})
+
+    @app.get("/sources", response_class=HTMLResponse)
+    def sources(request: Request):
+        return render(request, "sources.html", {"sources": web_queries.list_sources(db_path)})
+
+    @app.get("/sources/{name}", response_class=HTMLResponse)
+    def source_detail(request: Request, name: str):
+        source = web_queries.get_source(db_path, name)
+        if not source:
+            raise HTTPException(status_code=404, detail="Podcast source not found")
+        return render(request, "source_detail.html", {"source": source})
 
     return app
 

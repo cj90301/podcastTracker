@@ -23,6 +23,8 @@ class SynthesisGenerationResult:
     status: str
     output_path: Path
     input_analysis_count: int
+    email_subject: str
+    email_markdown: str
 
 
 @dataclass(frozen=True)
@@ -694,6 +696,8 @@ def save_report_result(
         status=status,
         output_path=output_path,
         input_analysis_count=input_analysis_count,
+        email_subject=email_subject,
+        email_markdown=email_markdown,
     )
 
 

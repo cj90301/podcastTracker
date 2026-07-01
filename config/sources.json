@@ -2,6 +2,12 @@
   "timezone": "Asia/Taipei",
   "email": {
     "recipient": "cj90301@gmail.com",
+    "bcc": [
+      "la02230511605@gmail.com",
+      "f255431@gmail.com",
+      "sagfm08051@gmail.com",
+      "slg771106@gmail.com"
+    ],
     "subject_prefix": "[Podcast 財經摘要]"
   },
   "sources": [
