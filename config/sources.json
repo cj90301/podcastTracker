@@ -45,6 +45,21 @@
       "name": "股海飯桶WilsonRice",
       "type": "podcast_rss",
       "url": "https://feeds.soundon.fm/podcasts/537b7401-756c-4d0d-b1df-36a49e2793d3.xml"
+    },
+    {
+      "name": "兆華與股惑仔",
+      "type": "podcast_rss",
+      "url": "https://feeds.soundon.fm/podcasts/91be014b-9f55-4bf3-a910-b232eda82d11.xml"
+    },
+    {
+      "name": "就是愛玩股",
+      "type": "podcast_rss",
+      "url": "https://feed.firstory.me/rss/user/ckgt4pmfa3cjt0812r7uko63o"
+    },
+    {
+      "name": "MacroMicro 財經M平方",
+      "type": "podcast_rss",
+      "url": "https://feeds.soundon.fm/podcasts/d2aab16c-3a70-4023-b52b-e50f07852ecd.xml"
     }
   ]
 }
