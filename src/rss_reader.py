@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ssl
+import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import timezone
@@ -13,6 +15,15 @@ NS = {
     "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
     "content": "http://purl.org/rss/1.0/modules/content/",
 }
+
+
+def system_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
+        for certificate, encoding, _trust in ssl.enum_certificates("ROOT"):
+            if encoding == "x509_asn":
+                context.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(certificate))
+    return context
 
 
 def get_text(parent: ET.Element, tag: str, default: str = "") -> str:
@@ -33,7 +44,7 @@ def fetch_url(url: str) -> bytes:
             "Accept": "application/rss+xml, application/xml, text/xml, */*",
         },
     )
-    with urllib.request.urlopen(request, timeout=45) as response:
+    with urllib.request.urlopen(request, timeout=45, context=system_ssl_context()) as response:
         return response.read()
 
 

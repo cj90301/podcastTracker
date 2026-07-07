@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import rss_reader
 from rss_reader import find_sources, latest_episode, parse_rss
 
 
@@ -53,6 +54,37 @@ def test_parse_rss_returns_episodes_with_local_time_and_audio_metadata():
     assert episodes[0].duration_seconds == 3723
     assert episodes[1].description == "Content description"
     assert episodes[1].audio_url is None
+
+
+def test_fetch_url_uses_verified_system_ssl_context(monkeypatch):
+    captured = {}
+    expected_context = object()
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self):
+            return b"rss"
+
+    def fake_urlopen(request, timeout, context):
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        captured["context"] = context
+        return FakeResponse()
+
+    monkeypatch.setattr(rss_reader, "system_ssl_context", lambda: expected_context)
+    monkeypatch.setattr(rss_reader.urllib.request, "urlopen", fake_urlopen)
+
+    assert rss_reader.fetch_url("https://example.test/feed.xml") == b"rss"
+    assert captured == {
+        "url": "https://example.test/feed.xml",
+        "timeout": 45,
+        "context": expected_context,
+    }
 
 
 def test_find_sources_filters_to_podcast_rss_sources_and_exact_name():
