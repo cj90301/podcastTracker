@@ -48,7 +48,7 @@
   {% for ref in topic.signal_source_references %}
     <li>
       <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
-      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }}{% if ref.stance %} · {{ ref.stance }}{% endif %}</span>
+      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at | datetime }}{% if ref.stance %} · {{ ref.stance }}{% endif %}</span>
       <p>{{ ref.evidence_snippet or ref.context }}</p>
     </li>
   {% else %}

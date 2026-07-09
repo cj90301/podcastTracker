@@ -18,13 +18,14 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import web_queries
-from web_rendering import markdown_to_html
+from web_rendering import format_datetime, markdown_to_html
 
 
 def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
     app = FastAPI(title="Podcast Tracker Local Viewer")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["markdown"] = markdown_to_html
+    templates.env.filters["datetime"] = format_datetime
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def render(request: Request, template: str, context: dict) -> HTMLResponse:
@@ -83,6 +84,14 @@ def create_app(db_path: Path = DEFAULT_DB_PATH) -> FastAPI:
     @app.get("/analyses", response_class=HTMLResponse)
     def analyses(request: Request):
         return render(request, "analyses.html", {"analyses": web_queries.list_episode_analyses(db_path)})
+
+    @app.get("/transcription-history", response_class=HTMLResponse)
+    def transcription_history(request: Request):
+        return render(
+            request,
+            "transcription_history.html",
+            {"analyses": web_queries.list_transcription_history(db_path)},
+        )
 
     @app.get("/episodes/{analysis_id}", response_class=HTMLResponse)
     def episode_detail(request: Request, analysis_id: int):

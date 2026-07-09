@@ -11,7 +11,7 @@
   <li>
     <a href="/episodes/{{ analysis.id }}">{{ analysis.episode_title }}</a>
     <span>{{ analysis.podcast_source }}</span>
-    <span>Analysis Created At: {{ analysis.analysis_created_at }}</span>
+    <span>Analysis Created At: {{ analysis.analysis_created_at | datetime }}</span>
     <span>Summary Source: {{ analysis.summary_source }} · Model: {{ analysis.model or "未記錄" }}</span>
   </li>
 {% else %}

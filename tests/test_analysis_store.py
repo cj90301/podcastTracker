@@ -134,6 +134,41 @@ def test_episode_analysis_store_excludes_non_transcript_and_failed_transcript_re
     assert [row.analysis_text for row in rows] == ["good transcript"]
 
 
+def test_latest_successful_analysis_wins_for_same_episode(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "analyses.db")
+    episode = sample_episode()
+    older_id = store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="older transcript",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+    newer_id = store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="newer transcript",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T10:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+
+    latest = store.get_latest_successful_episode_analysis(episode.key)
+    rows = store.list_episode_analyses(
+        period_start=datetime.fromisoformat("2026-06-17T00:00:00+08:00"),
+        period_end=datetime.fromisoformat("2026-06-17T23:59:59+08:00"),
+        generated_at=datetime.fromisoformat("2026-06-18T08:00:00+08:00"),
+    )
+
+    assert older_id != newer_id
+    assert latest is not None
+    assert latest.id == newer_id
+    assert [row.id for row in rows] == [newer_id]
+
+
 def test_episode_analysis_store_round_trips_kol_radar_metadata(tmp_path):
     store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
     metadata = {

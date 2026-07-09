@@ -4,7 +4,7 @@
   {% for ref in company.source_references %}
     <li>
       <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
-      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }}</span>
+      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at | datetime }}</span>
       <p>{{ ref.evidence_snippet }}</p>
     </li>
   {% else %}

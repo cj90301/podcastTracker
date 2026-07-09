@@ -7,7 +7,7 @@
 </section>
 <dl class="meta-grid">
   <div><dt>Summary Source</dt><dd>{{ analysis.summary_source }}</dd></div>
-  <div><dt>Analysis Created At</dt><dd>{{ analysis.analysis_created_at }}</dd></div>
+  <div><dt>Analysis Created At</dt><dd>{{ analysis.analysis_created_at | datetime }}</dd></div>
   <div><dt>Prompt</dt><dd>{{ analysis.prompt_version or "未記錄" }}</dd></div>
   <div><dt>Model</dt><dd>{{ analysis.model or "未記錄" }}</dd></div>
   <div><dt>Digest Path</dt><dd>{{ analysis.digest_path or "未記錄" }}</dd></div>

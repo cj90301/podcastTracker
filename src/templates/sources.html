@@ -11,7 +11,7 @@
   <li>
     <a href="/sources/{{ source.name }}">{{ source.name }}</a>
     <span>{{ source.episode_count }} episodes / {{ source.topic_count }} topics / {{ source.company_count }} companies</span>
-    <span>Latest Analysis: {{ source.latest_analysis_created_at }}</span>
+    <span>Latest Analysis: {{ source.latest_analysis_created_at | datetime }}</span>
   </li>
 {% else %}
   <li class="muted">尚無 Podcast Source 資料</li>

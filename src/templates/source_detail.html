@@ -18,7 +18,7 @@
   {% for episode in source.episodes %}
     <li>
       <a href="/episodes/{{ episode.id }}">{{ episode.episode_title }}</a>
-      <span>Analysis Created At: {{ episode.analysis_created_at }}</span>
+      <span>Analysis Created At: {{ episode.analysis_created_at | datetime }}</span>
       <span>Topics: {% for topic in episode.topics %}{{ topic.name }}{% if not loop.last %}, {% endif %}{% else %}未記錄{% endfor %}</span>
       <span>Companies: {% for company in episode.companies %}{{ company.name }}{% if not loop.last %}, {% endif %}{% else %}未記錄{% endfor %}</span>
     </li>

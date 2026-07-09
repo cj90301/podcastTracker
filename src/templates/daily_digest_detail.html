@@ -8,8 +8,8 @@
 
 <dl class="meta-grid">
   <div><dt>Digest Date</dt><dd>{{ digest.digest_date }}</dd></div>
-  <div><dt>Generated At</dt><dd>{{ digest.generated_at }}</dd></div>
-  <div><dt>Emailed At</dt><dd>{{ digest.emailed_at or "未寄送" }}</dd></div>
+  <div><dt>Generated At</dt><dd>{{ digest.generated_at | datetime }}</dd></div>
+  <div><dt>Emailed At</dt><dd>{{ digest.emailed_at | datetime if digest.emailed_at else "未寄送" }}</dd></div>
   <div><dt>Episode Analyses</dt><dd>{{ digest.episode_analyses | length }}</dd></div>
   <div><dt>Digest Path</dt><dd>{{ digest.output_path or "未記錄" }}</dd></div>
   <div><dt>Cost Path</dt><dd>{{ digest.cost_path or "未記錄" }}</dd></div>
@@ -37,7 +37,7 @@
     <li>
       <a href="/episodes/{{ analysis.id }}">{{ analysis.episode_title }}</a>
       <span>{{ analysis.podcast_source }}</span>
-      <span>Analysis Created At: {{ analysis.analysis_created_at }}</span>
+      <span>Analysis Created At: {{ analysis.analysis_created_at | datetime }}</span>
       <span>Summary Source: {{ analysis.summary_source }}</span>
       {% if analysis.episode_link %}
         <span>原始連結：<a href="{{ analysis.episode_link }}">{{ analysis.episode_link }}</a></span>
