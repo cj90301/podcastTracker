@@ -8,7 +8,9 @@ import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import smtplib
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -40,8 +42,6 @@ CONFIG_PATH = ROOT / "config" / "sources.json"
 SOURCE_ENGLISH_NAMES_PATH = ROOT / "config" / "source_english_names.json"
 PROMPT_YAML_PATH = ROOT / "config" / "analysis_prompts.yaml"
 PROMPT_YAML_EXAMPLE_PATH = ROOT / "config" / "analysis_prompts.yaml.example"
-PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
-PROMPT_PROPERTIES_EXAMPLE_PATH = ROOT / "config" / "analysis-prompts.properties.example"
 DATA_DIR = ROOT / "data"
 ANALYSIS_DB_PATH = DATA_DIR / "podcast_tracker.db"
 STATE_PATH = DATA_DIR / "state.json"
@@ -183,6 +183,7 @@ class EpisodeSummaryResult:
     summary: str
     summary_source: str
     transcription_error: str | None = None
+    transcript: str | None = None
 
 
 @dataclass
@@ -453,10 +454,8 @@ def load_prompt_templates() -> dict[str, str]:
         prompt_path = PROMPT_YAML_PATH
     elif PROMPT_YAML_EXAMPLE_PATH.exists():
         prompt_path = PROMPT_YAML_EXAMPLE_PATH
-    elif PROMPT_PROPERTIES_PATH.exists():
-        prompt_path = PROMPT_PROPERTIES_PATH
     else:
-        prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
+        raise RuntimeError(f"Prompt template file not found: {PROMPT_YAML_PATH}")
 
     prompts = load_prompt_file(prompt_path)
     required = ["episode_analysis_prompt"]
@@ -540,10 +539,32 @@ def selected_dates(target: date, lookback_days: int) -> set[date]:
     return {target - timedelta(days=offset) for offset in range(lookback_days + 1)}
 
 
+def resolve_target_date(date_arg: str | None, tz: ZoneInfo, *, now: datetime | None = None) -> date:
+    today = (now or datetime.now(tz)).date()
+    if not date_arg:
+        return today
+    normalized = date_arg.strip().lower()
+    if normalized == "today":
+        return today
+    if normalized == "yesterday":
+        return today - timedelta(days=1)
+    return date.fromisoformat(date_arg)
+
+
+def system_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
+        for store_name in ("ROOT", "CA"):
+            for certificate, encoding, _trust in ssl.enum_certificates(store_name):
+                if encoding == "x509_asn":
+                    context.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(certificate))
+    return context
+
+
 def download_audio(url: str, target: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "podcast-digest/0.1"})
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with urllib.request.urlopen(request, timeout=120, context=system_ssl_context()) as response:
         with target.open("wb") as file:
             shutil.copyfileobj(response, file)
     return target
@@ -1359,6 +1380,7 @@ def summarize_episode_for_digest(
         summary=summary,
         summary_source="transcript",
         transcription_error=None,
+        transcript=transcript,
     )
 
 
@@ -1721,6 +1743,18 @@ def build_email_html(subject: str, body: str) -> str:
         "li { margin: 6px 0; line-height: 1.6; }",
         ".muted { color: #64748b; }",
         ".section-gap { height: 8px; }",
+        ".company-topic-card { margin: 14px 0 18px; padding: 16px 18px; border: 1px solid #dbe5f4; border-radius: 10px; background: #f8fafc; }",
+        ".topic-heading { margin: 0 0 12px; line-height: 1.5; }",
+        ".field-label { display: inline-block; margin-right: 8px; padding: 2px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; }",
+        ".topic-name { color: #0f172a; font-size: 17px; font-weight: 800; }",
+        ".related-company-label { margin: 10px 0 8px; color: #475569; font-size: 13px; font-weight: 700; }",
+        ".company-row { margin: 8px 0; padding: 10px 12px; border-left: 4px solid #2563eb; border-radius: 6px; background: #ffffff; }",
+        ".company-name { display: inline-block; margin: 0 8px 4px 0; color: #0f172a; font-weight: 800; }",
+        ".company-analysis { color: #334155; line-height: 1.65; }",
+        ".stance-badge { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; white-space: nowrap; }",
+        ".stance-neutral { background: #f1f5f9; color: #64748b; }",
+        ".stance-bullish { background: #fee2e2; color: #dc2626; }",
+        ".stance-bearish { background: #dcfce7; color: #16a34a; }",
         "</style>",
         "</head>",
         "<body>",
@@ -1739,6 +1773,8 @@ def build_email_html(subject: str, body: str) -> str:
 def render_markdown_like_body(lines: list[str]) -> list[str]:
     rendered: list[str] = []
     in_list = False
+    in_company_section = False
+    in_company_topic = False
 
     def close_list() -> None:
         nonlocal in_list
@@ -1746,29 +1782,119 @@ def render_markdown_like_body(lines: list[str]) -> list[str]:
             rendered.append("</ul>")
             in_list = False
 
+    def close_company_topic() -> None:
+        nonlocal in_company_topic
+        if in_company_topic:
+            rendered.append("</div>")
+            in_company_topic = False
+
+    def split_company_line(value: str) -> tuple[str, str] | None:
+        if ":" in value:
+            name, analysis = value.split(":", 1)
+        elif "：" in value:
+            name, analysis = value.split("：", 1)
+        else:
+            return None
+        name = name.strip()
+        analysis = analysis.strip()
+        if not name or not analysis:
+            return None
+        return name, analysis
+
+    def extract_stance(value: str) -> tuple[str, str | None, str | None, str | None]:
+        stance_styles = [
+            ("中性偏多", "中性偏多", "▲", "stance-bullish"),
+            ("偏多", "中性偏多", "▲", "stance-bullish"),
+            ("看多", "看多", "▲▲▲", "stance-bullish"),
+            ("中性偏空", "中性偏空", "▼", "stance-bearish"),
+            ("偏空", "中性偏空", "▼", "stance-bearish"),
+            ("看空", "看空", "▼▼▼", "stance-bearish"),
+            ("中性", "中性", "●", "stance-neutral"),
+        ]
+        trimmed = value.rstrip()
+        punctuation = "。．.；;，,"
+        for raw_label, display_label, symbol, css_class in stance_styles:
+            candidate = trimmed.rstrip(punctuation)
+            if candidate.endswith(raw_label):
+                analysis = candidate[: -len(raw_label)].rstrip(punctuation).rstrip()
+                return analysis, display_label, symbol, css_class
+            match = re.search(rf"(?P<analysis>.*?)\s*{re.escape(raw_label)}(?P<citation>（[^）]+）)$", candidate)
+            if match:
+                analysis = match.group("analysis").rstrip(punctuation).rstrip()
+                citation = match.group("citation")
+                return f"{analysis}{citation}", display_label, symbol, css_class
+        return value, None, None, None
+
     for raw_line in lines:
         line = raw_line.rstrip()
         stripped = line.strip()
         if not stripped:
             close_list()
+            close_company_topic()
             rendered.append("<div class=\"section-gap\"></div>")
             continue
         if stripped.startswith("# "):
             close_list()
+            close_company_topic()
+            in_company_section = False
             rendered.append(f"<h2>{escape(stripped[2:].strip())}</h2>")
             continue
         if stripped.startswith("## "):
             close_list()
-            rendered.append(f"<h2>{escape(stripped[3:].strip())}</h2>")
+            close_company_topic()
+            heading = stripped[3:].strip()
+            in_company_section = heading == "三、公司"
+            rendered.append(f"<h2>{escape(heading)}</h2>")
             continue
         if stripped.startswith("### "):
             close_list()
+            close_company_topic()
             rendered.append(f"<h3>{escape(stripped[4:].strip())}</h3>")
             continue
         if stripped.startswith("#### "):
             close_list()
+            close_company_topic()
             rendered.append(f"<h4>{escape(stripped[5:].strip())}</h4>")
             continue
+        if in_company_section and stripped.startswith("題材:"):
+            close_list()
+            close_company_topic()
+            topic_name = stripped.split(":", 1)[1].strip()
+            rendered.append("<div class=\"company-topic-card\">")
+            rendered.append(
+                "<p class=\"topic-heading\">"
+                "<span class=\"field-label\">題材</span>"
+                f"<span class=\"topic-name\">{escape(topic_name)}</span>"
+                "</p>"
+            )
+            in_company_topic = True
+            continue
+        if in_company_section and stripped in {"相關公司:", "相關公司："}:
+            close_list()
+            if not in_company_topic:
+                rendered.append("<div class=\"company-topic-card\">")
+                in_company_topic = True
+            rendered.append("<p class=\"related-company-label\">相關公司</p>")
+            continue
+        if in_company_section and in_company_topic:
+            company_line = split_company_line(stripped)
+            if company_line:
+                close_list()
+                company_name, analysis = company_line
+                analysis, stance_label, stance_symbol, stance_class = extract_stance(analysis)
+                stance_html = (
+                    f"<span class=\"stance-badge {stance_class}\">{escape(stance_symbol)} {escape(stance_label)}</span>"
+                    if stance_label and stance_symbol and stance_class
+                    else ""
+                )
+                rendered.append(
+                    "<div class=\"company-row\">"
+                    f"<span class=\"company-name\">{escape(company_name)}</span>"
+                    f"<span class=\"company-analysis\">{escape(analysis)}</span>"
+                    f"{stance_html}"
+                    "</div>"
+                )
+                continue
         if stripped.startswith(("- ", "* ")):
             if not in_list:
                 rendered.append("<ul>")
@@ -1779,6 +1905,7 @@ def render_markdown_like_body(lines: list[str]) -> list[str]:
         rendered.append(f"<p>{escape(stripped)}</p>")
 
     close_list()
+    close_company_topic()
     return rendered
 
 
@@ -1849,11 +1976,11 @@ def create_run_logger(target: date, run_kind: str = "run") -> RunLogger:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create a daily finance podcast digest.")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
-    parser.add_argument("--date", help="Target local date, YYYY-MM-DD. Defaults to today.")
+    parser.add_argument("--date", help="Target local date, YYYY-MM-DD, today, or yesterday. Defaults to today.")
     parser.add_argument("--lookback-days", type=int, default=0)
     parser.add_argument("--source-name", help="Only process the podcast source with this exact name.")
     parser.add_argument("--latest-only", action="store_true", help="Process the latest episode for --source-name.")
-    parser.add_argument("--dry-run", action="store_true", help="Preview output without updating processed state.")
+    parser.add_argument("--dry-run", action="store_true", help="Check RSS availability and matching episodes only.")
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
@@ -1863,6 +1990,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--send-telegram-file", type=Path, help="Send a single local file as a Telegram attachment.")
     parser.add_argument("--telegram-caption", default="", help="Caption used with --send-telegram-file.")
     parser.add_argument("--backfill-analyses", action="store_true", help="Import existing analysis artifacts into SQLite.")
+    parser.add_argument(
+        "--repair-digest-date",
+        help="Repair fallback Episode Analyses and rebuild one historical Daily Digest (YYYY-MM-DD).",
+    )
     parser.add_argument(
         "--generate-synthesis",
         choices=["scheduled"],
@@ -2011,8 +2142,146 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
         run_logger.close()
 
 
+def backup_analysis_database(target: date) -> Path:
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = DATA_DIR / f"podcast_tracker.db.before-repair-{target.isoformat()}-{timestamp}.bak"
+    with sqlite3.connect(ANALYSIS_DB_PATH) as source, sqlite3.connect(backup_path) as destination:
+        source.backup(destination)
+    with sqlite3.connect(backup_path) as connection:
+        result = connection.execute("PRAGMA integrity_check").fetchone()
+    if result is None or result[0] != "ok":
+        raise RuntimeError(f"Backup integrity check failed: {backup_path}")
+    return backup_path
+
+
+def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
+    if args.send_email:
+        raise RuntimeError("Historical repair never sends email. Confirm delivery in a separate command.")
+    target = date.fromisoformat(args.repair_digest_date)
+    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    episode_keys = store.list_episode_keys_for_digest_date(target.isoformat())
+    if not episode_keys:
+        raise RuntimeError(f"No Episode Analyses found for digest date {target.isoformat()}.")
+    existing = store.get_daily_digest(target.isoformat())
+
+    episodes: list[Episode] = []
+    unresolved: list[Episode] = []
+    for episode_key in episode_keys:
+        episode = store.get_episode(episode_key)
+        if episode is None:
+            raise RuntimeError(f"Episode metadata missing for {episode_key}.")
+        episodes.append(episode)
+        if store.get_latest_successful_episode_analysis(episode_key) is None:
+            unresolved.append(episode)
+
+    print(f"Repair date: {target.isoformat()}")
+    print(f"Episode count: {len(episodes)}")
+    print(f"Episodes requiring transcript analysis: {len(unresolved)}")
+    for episode in unresolved:
+        print(f"- {episode.source_name}: {episode.title}")
+    if existing is None:
+        print("Stored Daily Digest: missing (repair will not create a historical Digest implicitly)")
+    if args.dry_run:
+        print("Dry run: no backup, analysis, digest, or database changes were made.")
+        return 0
+    if existing is None:
+        raise RuntimeError(
+            f"Daily Digest {target.isoformat()} does not exist; refusing to create a historical Digest implicitly."
+        )
+
+    backup_path = backup_analysis_database(target)
+    print(f"Verified backup: {backup_path}")
+    run_logger = create_run_logger(target, "repair-digest")
+    cost_tracker = CostTracker()
+    client = create_openai_client() if unresolved else None
+    failures: list[str] = []
+    for episode in unresolved:
+        try:
+            result = summarize_episode_for_digest(
+                client,
+                episode,
+                transcribe_audio=True,
+                max_mb=int(os.getenv("AUDIO_MAX_MB", "24")),
+                cost_tracker=cost_tracker,
+                run_logger=run_logger,
+            )
+            created_at = datetime.now(tz)
+            TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+            transcript_path = TRANSCRIPT_DIR / f"{episode_slug(episode)}-repair-{target.isoformat()}.txt"
+            transcript_path.write_text(result.transcript or "", encoding="utf-8")
+            if transcript_path.stat().st_size == 0:
+                raise RuntimeError("Successful repair produced an empty transcript artifact.")
+            store.save_episode_analysis(
+                EpisodeAnalysisRecord(
+                    episode=episode,
+                    analysis_text=result.summary,
+                    analysis_created_at=created_at,
+                    summary_source="transcript",
+                    digest_date=target.isoformat(),
+                    model=os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"),
+                    transcript_path=transcript_path,
+                    metadata={"kol_radar_signals": build_episode_radar_metadata(result.summary)},
+                )
+            )
+        except Exception as exc:
+            failures.append(f"{episode.source_name}: {episode.title}: {sanitize_error(exc)}")
+    if failures:
+        run_logger.close()
+        raise RuntimeError("Repair stopped before Digest update:\n" + "\n".join(failures))
+
+    latest = [store.get_latest_successful_episode_analysis(key) for key in episode_keys]
+    if any(item is None for item in latest):
+        run_logger.close()
+        raise RuntimeError("Repair stopped because at least one episode still lacks a successful transcript Analysis.")
+    latest_analyses = [item for item in latest if item is not None]
+    episode_by_key = {episode.key: episode for episode in episodes}
+    episode_summaries = [
+        (episode_by_key[item.episode_key], item.analysis_text) for item in latest_analyses
+    ]
+    checked_sources = existing.checked_sources
+    no_new_sources = existing.no_new_sources
+    digest = build_daily_digest(
+        client or create_openai_client(), target, episode_summaries,
+        cost_tracker=cost_tracker, checked_sources=checked_sources,
+        no_new_sources=no_new_sources, processing_errors=[], run_logger=run_logger,
+    )
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    COST_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
+    cost_path = COST_DIR / f"{target.isoformat()}-repair.json"
+    output_path.write_text(digest, encoding="utf-8")
+    cost_payload = {
+        "repair": True,
+        "target_date": target.isoformat(),
+        "backup_path": str(backup_path),
+        "episode_analysis_ids": [item.id for item in latest_analyses],
+        "costs": cost_tracker.summary(),
+    }
+    save_json(cost_path, cost_payload)
+    store.save_daily_digest(
+        DailyDigestRecord(
+            digest_date=target.isoformat(), generated_at=datetime.now(tz),
+            digest_markdown=digest, checked_sources=checked_sources,
+            no_new_sources=no_new_sources, errors=[],
+            episode_analysis_ids=[item.id for item in latest_analyses],
+            output_path=output_path, cost_path=cost_path, cost_metadata=cost_payload,
+            email_subject=build_daily_digest_subject(config, target),
+            email_status="repair_pending_confirmation",
+        )
+    )
+    with sqlite3.connect(ANALYSIS_DB_PATH) as connection:
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+        foreign_keys = connection.execute("PRAGMA foreign_key_check").fetchall()
+    run_logger.close()
+    if integrity != "ok" or foreign_keys:
+        raise RuntimeError(f"Post-repair database validation failed: integrity={integrity}, foreign_keys={foreign_keys}")
+    print(f"Repaired Daily Digest with Analysis IDs: {[item.id for item in latest_analyses]}")
+    print("Email and Synthesis Report regeneration require separate human confirmation.")
+    return 0
+
+
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
-    target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
+    target = resolve_target_date(args.date, tz)
     dates = selected_dates(target, args.lookback_days)
     send_empty = args.send_email or os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
     transcribe_audio = os.getenv("TRANSCRIBE_AUDIO", "true").lower() == "true"
@@ -2073,6 +2342,35 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             run_logger.log("rss", "source fetched", source=source_name, episodes=len(source_episodes))
 
         episodes.sort(key=lambda item: item.pub_dt)
+        if args.dry_run:
+            print("\n--- DRY RUN RSS CHECK ---\n")
+            print(f"Checked sources: {len(checked_sources)}")
+            print(f"Matching episodes: {len(episodes)}")
+            if episodes:
+                for episode in episodes:
+                    print(f"- {episode.source_name}: {episode.title} ({episode.pub_dt.isoformat()})")
+            else:
+                print("No matching episodes for target date range.")
+            if no_new_sources:
+                print("\nSources with no matching episodes:")
+                for source_name in no_new_sources:
+                    print(f"- {source_name}")
+            if processing_errors:
+                print("\nRSS errors:")
+                for error in processing_errors:
+                    print(f"- {error.format()}")
+            if args.send_email:
+                print("\n--send-email ignored during dry-run RSS check.")
+            run_logger.log(
+                "finish",
+                "dry run rss check completed",
+                checked_sources=len(checked_sources),
+                matching_episodes=len(episodes),
+                failure_count=len(processing_errors),
+            )
+            print(f"\nRun log written to {run_logger.path}")
+            return 1 if processing_errors else 0
+
         selection_time = datetime.now(tz)
         pending: list[Episode] = []
         pending_keys: set[str] = set()
@@ -2403,6 +2701,8 @@ def main() -> int:
         result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
         print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
         return 0
+    if args.repair_digest_date:
+        return run_repair_digest_command(args, config, tz)
     if args.generate_synthesis:
         return run_synthesis_command(args, tz)
     if args.latest_only:

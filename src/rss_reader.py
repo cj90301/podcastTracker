@@ -20,9 +20,10 @@ NS = {
 def system_ssl_context() -> ssl.SSLContext:
     context = ssl.create_default_context()
     if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
-        for certificate, encoding, _trust in ssl.enum_certificates("ROOT"):
-            if encoding == "x509_asn":
-                context.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(certificate))
+        for store_name in ("ROOT", "CA"):
+            for certificate, encoding, _trust in ssl.enum_certificates(store_name):
+                if encoding == "x509_asn":
+                    context.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(certificate))
     return context
 
 

@@ -394,9 +394,29 @@ class EpisodeAnalysisStore:
                   AND ea.analysis_created_at <= ?
                   AND ea.summary_source = 'transcript'
                   AND ea.transcription_error IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM episode_analyses newer
+                      WHERE newer.episode_key = ea.episode_key
+                        AND newer.summary_source = 'transcript'
+                        AND newer.transcription_error IS NULL
+                        AND newer.analysis_created_at <= ?
+                        AND (
+                            newer.analysis_created_at > ea.analysis_created_at
+                            OR (
+                                newer.analysis_created_at = ea.analysis_created_at
+                                AND newer.id > ea.id
+                            )
+                        )
+                  )
                 ORDER BY ea.analysis_created_at, e.podcast_source, e.title
                 """,
-                (period_start.isoformat(), period_end.isoformat(), generated_at.isoformat()),
+                (
+                    period_start.isoformat(),
+                    period_end.isoformat(),
+                    generated_at.isoformat(),
+                    generated_at.isoformat(),
+                ),
             ).fetchall()
 
         return [
@@ -430,6 +450,71 @@ class EpisodeAnalysisStore:
                 (episode_key,),
             ).fetchone()
         return row is not None
+
+    def get_latest_successful_episode_analysis(
+        self, episode_key: str
+    ) -> StoredEpisodeAnalysis | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    ea.id, ea.episode_key, e.podcast_source, e.title, e.link,
+                    ea.analysis_text, ea.analysis_created_at, ea.summary_source,
+                    ea.digest_date, ea.metadata_json
+                FROM episode_analyses ea
+                JOIN episodes e ON e.episode_key = ea.episode_key
+                WHERE ea.episode_key = ?
+                  AND ea.summary_source = 'transcript'
+                  AND ea.transcription_error IS NULL
+                ORDER BY ea.analysis_created_at DESC, ea.id DESC
+                LIMIT 1
+                """,
+                (episode_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return StoredEpisodeAnalysis(
+            id=row[0], episode_key=row[1], podcast_source=row[2],
+            episode_title=row[3], episode_link=row[4], analysis_text=row[5],
+            analysis_created_at=datetime.fromisoformat(row[6]), summary_source=row[7],
+            digest_date=row[8], metadata=json.loads(row[9] or "{}"),
+        )
+
+    def get_episode(self, episode_key: str) -> Episode | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT podcast_source, title, guid, link, published_at,
+                       description, audio_url, duration_seconds
+                FROM episodes
+                WHERE episode_key = ?
+                """,
+                (episode_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return Episode(
+            source_name=row[0], title=row[1], guid=row[2], link=row[3],
+            pub_dt=datetime.fromisoformat(row[4]), description=row[5],
+            audio_url=row[6], duration_seconds=row[7],
+        )
+
+    def list_episode_keys_for_digest_date(self, digest_date: str) -> list[str]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT episode_key, MIN(analysis_created_at) AS first_created_at
+                FROM episode_analyses
+                WHERE digest_date = ?
+                GROUP BY episode_key
+                ORDER BY first_created_at, episode_key
+                """,
+                (digest_date,),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
 
     def save_daily_digest(self, record: DailyDigestRecord) -> int:
         self.initialize()

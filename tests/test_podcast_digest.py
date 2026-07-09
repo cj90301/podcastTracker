@@ -139,6 +139,16 @@ def test_create_openai_client_can_force_tls12(monkeypatch):
     assert calls["httpx_kwargs"]["timeout"] == 120.0
 
 
+def test_resolve_target_date_accepts_today_and_yesterday():
+    tz = ZoneInfo("Asia/Taipei")
+    now = datetime.fromisoformat("2026-07-09T00:00:00+08:00")
+
+    assert pd.resolve_target_date(None, tz, now=now).isoformat() == "2026-07-09"
+    assert pd.resolve_target_date("today", tz, now=now).isoformat() == "2026-07-09"
+    assert pd.resolve_target_date("yesterday", tz, now=now).isoformat() == "2026-07-08"
+    assert pd.resolve_target_date("2026-07-01", tz, now=now).isoformat() == "2026-07-01"
+
+
 def test_validate_config_rejects_actionable_source_errors():
     with pytest.raises(RuntimeError) as error:
         pd.validate_config(
@@ -183,14 +193,54 @@ def test_load_prompt_templates_reads_yaml_example(monkeypatch):
     assert "Episode Analyses" in prompts["scheduled_synthesis_report_prompt"]
 
 
-def test_load_prompt_templates_keeps_legacy_properties_override(monkeypatch):
+def test_load_prompt_templates_keeps_legacy_properties_override(tmp_path, monkeypatch):
+    properties_path = tmp_path / "analysis-prompts.properties"
+    properties_path.write_text(
+        "episode_analysis_prompt=Podcast analysis prompt\n"
+        "daily_digest_prompt=Daily digest prompt\n",
+        encoding="utf-8",
+    )
     monkeypatch.delenv("ANALYSIS_PROMPTS_YAML", raising=False)
-    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(pd.PROMPT_PROPERTIES_EXAMPLE_PATH))
+    monkeypatch.setenv("ANALYSIS_PROMPT_PROPERTIES", str(properties_path))
 
     prompts = pd.load_prompt_templates()
 
     assert "episode_analysis_prompt" in prompts
     assert "Podcast" in prompts["episode_analysis_prompt"]
+
+
+def test_download_audio_uses_verified_system_ssl_context(tmp_path, monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self, size=-1):
+            if captured.get("read"):
+                return b""
+            captured["read"] = True
+            return b"audio"
+
+    expected_context = object()
+    monkeypatch.setattr(pd, "system_ssl_context", lambda: expected_context)
+
+    def fake_urlopen(request, timeout, context):
+        captured["timeout"] = timeout
+        captured["context"] = context
+        return FakeResponse()
+
+    monkeypatch.setattr(pd.urllib.request, "urlopen", fake_urlopen)
+    target = tmp_path / "episode.mp3"
+
+    pd.download_audio("https://example.test/episode.mp3", target)
+
+    assert target.read_bytes() == b"audio"
+    assert captured["timeout"] == 120
+    assert captured["context"] is expected_context
 
 
 def test_build_daily_digest_always_appends_episode_links(monkeypatch):
@@ -604,7 +654,7 @@ def test_daily_flow_summarizes_each_episode_independently(isolated_paths, fake_o
 
     monkeypatch.setattr(pd, "call_openai_chat", daily_digest_chat)
 
-    result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
 
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
     assert result == 0
@@ -640,7 +690,7 @@ def test_daily_flow_records_model_generated_digest_costs_without_dry_run_state(
 
     monkeypatch.setattr(pd, "call_openai_chat", fake_chat)
 
-    result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
 
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
@@ -653,56 +703,57 @@ def test_daily_flow_records_model_generated_digest_costs_without_dry_run_state(
     }
     assert [call["purpose"] for call in cost["costs"]["chat_calls"]] == call_purposes
     assert not pd.STATE_PATH.exists()
-    assert not pd.ANALYSIS_DB_PATH.exists()
+    assert pd.ANALYSIS_DB_PATH.exists()
 
 
-def test_dry_run_writes_digest_cost_and_log_without_state(isolated_paths, fake_openai, monkeypatch):
-    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
-    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
-    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
-    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
+def test_dry_run_checks_rss_only_without_openai_outputs_or_state(
+    isolated_paths, fake_openai, monkeypatch, capsys
+):
     monkeypatch.setattr(
         pd,
-        "build_daily_digest",
-        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: (
-            f"# Digest {target.isoformat()}\n\n連結：{episode_summaries[0][0].link}\n\n{episode_summaries[0][1]}"
-        ),
+        "parse_rss",
+        lambda source, tz: [sample_episode(source["name"], "Episode 1", f"{source['name']}-guid-1", "2026-06-17")],
     )
+    monkeypatch.setattr(pd, "create_openai_client", lambda: pytest.fail("dry-run should not create OpenAI client"))
+    monkeypatch.setattr(pd, "transcribe_episode", lambda *args, **kwargs: pytest.fail("dry-run should not transcribe"))
+    monkeypatch.setattr(pd, "summarize_episode", lambda *args, **kwargs: pytest.fail("dry-run should not summarize"))
+    monkeypatch.setattr(pd, "build_daily_digest", lambda *args, **kwargs: pytest.fail("dry-run should not build digest"))
 
     result = pd.run_daily_digest(sample_args(dry_run=True), sample_config(), ZoneInfo("Asia/Taipei"))
 
+    out = capsys.readouterr().out
     assert result == 0
+    assert "--- DRY RUN RSS CHECK ---" in out
+    assert "Checked sources: 2" in out
+    assert "Matching episodes: 2" in out
+    assert "Good Feed: Episode 1" in out
+    assert "Bad Feed: Episode 1" in out
     assert not pd.STATE_PATH.exists()
     assert not pd.ANALYSIS_DB_PATH.exists()
-    assert (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8").count("https://example.test/ep") == 1
-    cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
-    assert cost["episodes_found"] == 2
-    assert cost["episodes_pending"] == 2
-    assert cost["episodes_summarized"] == 2
-    assert Path(cost["log_path"]).exists()
+    assert not (pd.OUTPUT_DIR / "2026-06-17.txt").exists()
+    assert not (pd.COST_DIR / "2026-06-17.json").exists()
 
 
-def test_dry_run_send_email_previews_recipient_subject_body_without_smtp_or_state(
+def test_dry_run_send_email_only_runs_rss_check_without_smtp_or_state(
     isolated_paths, fake_openai, monkeypatch, capsys
 ):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
     sent = {"called": False}
 
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
-    monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
-    monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: radar_summary("AI 伺服器", "偏多", "台積電"))
-    monkeypatch.setattr(pd, "call_openai_chat", lambda *args, **kwargs: "# Digest\n\n## KOL 共識雷達")
+    monkeypatch.setattr(pd, "create_openai_client", lambda: pytest.fail("dry-run should not create OpenAI client"))
+    monkeypatch.setattr(pd, "transcribe_episode", lambda *args, **kwargs: pytest.fail("dry-run should not transcribe"))
+    monkeypatch.setattr(pd, "summarize_episode", lambda *args, **kwargs: pytest.fail("dry-run should not summarize"))
+    monkeypatch.setattr(pd, "call_openai_chat", lambda *args, **kwargs: pytest.fail("dry-run should not call OpenAI"))
     monkeypatch.setattr(pd, "send_email", lambda config, subject, body: sent.update(called=True))
 
     result = pd.run_daily_digest(sample_args(dry_run=True, send_email=True), sample_config(), ZoneInfo("Asia/Taipei"))
 
     out = capsys.readouterr().out
     assert result == 0
-    assert "--- DRY RUN EMAIL PREVIEW ---" in out
-    assert "Recipient: reader@example.test" in out
-    assert "Subject: 財經Podcast追蹤器 2026-06-17" in out
-    assert "Body:" in out
-    assert "## KOL 共識雷達" in out
+    assert "--- DRY RUN RSS CHECK ---" in out
+    assert "--send-email ignored during dry-run RSS check." in out
+    assert "--- DRY RUN EMAIL PREVIEW ---" not in out
     assert sent["called"] is False
     assert not pd.STATE_PATH.exists()
     assert not pd.ANALYSIS_DB_PATH.exists()
@@ -881,6 +932,35 @@ def test_send_email_includes_html_alternative(isolated_paths, monkeypatch):
     assert "background: #f6f7fb" in html
     assert "max-width: 1024px" in html
     assert "KOL 共識雷達與節目分析整理" not in html
+
+
+def test_email_html_highlights_company_topic_section():
+    body = (
+        "# Podcast 財經摘要 - 2026-07-07\n\n"
+        "## 三、公司\n\n"
+        "題材:AI伺服器平台時程與供應鏈重估\n"
+        "相關公司:\n"
+        "輝達:管理層否認新平台延後。中性（[1]兆華與股惑仔）\n"
+        "AMD:替代方案與分散供應鏈需求可能提升。偏多\n\n"
+        "題材:風險修正\n"
+        "相關公司:\n"
+        "高估值族群:漲多後修正壓力升高。看空\n"
+        "## 四、逐集摘要\n"
+        "- done\n"
+    )
+
+    html = pd.build_email_html("subject", body)
+
+    assert 'class="company-topic-card"' in html
+    assert '<span class="field-label">題材</span>' in html
+    assert '<span class="topic-name">AI伺服器平台時程與供應鏈重估</span>' in html
+    assert '<p class="related-company-label">相關公司</p>' in html
+    assert '<span class="company-name">輝達</span>' in html
+    assert '<span class="company-analysis">管理層否認新平台延後（[1]兆華與股惑仔）</span>' in html
+    assert '<span class="stance-badge stance-neutral">● 中性</span>' in html
+    assert '<span class="company-name">AMD</span>' in html
+    assert '<span class="stance-badge stance-bullish">▲ 中性偏多</span>' in html
+    assert '<span class="stance-badge stance-bearish">▼▼▼ 看空</span>' in html
 
 
 def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_openai, monkeypatch):
@@ -1321,7 +1401,7 @@ def test_daily_flow_logs_download_compression_and_transcription(isolated_paths, 
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
 
-    result = pd.run_daily_digest(sample_args(dry_run=True), config, ZoneInfo("Asia/Taipei"))
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))

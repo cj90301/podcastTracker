@@ -4,7 +4,7 @@ This checklist validates the local Windows delivery flow for the Daily KOL Conse
 
 ## Dry-Run Commands
 
-Daily radar dry-run:
+Daily radar RSS dry-run:
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --dry-run --send-email
@@ -12,11 +12,11 @@ Daily radar dry-run:
 
 Expected behavior:
 
-- Prints a recipient, subject, and body preview.
-- Does not call SMTP.
-- Does not update `data/state.json`.
+- Fetches each configured podcast RSS feed.
+- Prints matching episodes for the target date range.
+- Does not download audio, transcribe, call OpenAI, call SMTP, or update `data/state.json`.
 - Does not write Daily Digest delivery state to SQLite.
-- Writes local digest, cost, and run log artifacts for inspection.
+- Writes only the run log artifact for inspection.
 
 Scheduled synthesis dry-run:
 
@@ -49,7 +49,7 @@ Register both production tasks:
 
 This creates separate tasks:
 
-- `Podcast Finance Digest Daily Radar`: runs daily at 07:00 with `--send-email`.
+- `Podcast Finance Digest Daily Radar`: runs daily at 00:00 with `--date yesterday --send-email`.
 - `Podcast Finance Digest Synthesis Reports`: runs Monday and Thursday at 08:00 with `--generate-synthesis scheduled --send-email`.
 
 Register only one path when needed:
@@ -62,7 +62,7 @@ Register only one path when needed:
 Customize times:
 
 ```powershell
-.\scripts\Register-PodcastDigestTask.ps1 -DailyTime "07:00" -SynthesisTime "08:00"
+.\scripts\Register-PodcastDigestTask.ps1 -DailyTime "00:00" -SynthesisTime "08:00"
 ```
 
 ## Manual Production Commands
@@ -70,7 +70,7 @@ Customize times:
 Daily radar delivery:
 
 ```powershell
-.\.venv\Scripts\python.exe .\src\podcast_digest.py --send-email
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --date yesterday --send-email
 ```
 
 Scheduled synthesis delivery:
