@@ -9,7 +9,7 @@
   <li>
     <a href="/reports/{{ report.id }}">{{ report.email_subject }}</a>
     <span class="status status-{{ report.status }}">{{ report.status }}</span>
-    <span>{{ report.generated_at }}</span>
+    <span>{{ report.generated_at | datetime }}</span>
   </li>
 {% else %}
   <li class="muted">尚無報告</li>

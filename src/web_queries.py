@@ -323,6 +323,8 @@ def get_episode_analysis(db_path: Path, analysis_id: int) -> dict | None:
             FROM episode_analyses ea
             JOIN episodes e ON e.episode_key = ea.episode_key
             WHERE ea.id = ?
+              AND ea.summary_source = 'transcript'
+              AND ea.transcription_error IS NULL
             """,
             (analysis_id,),
         ).fetchone()
@@ -342,6 +344,43 @@ def list_episode_analyses(db_path: Path) -> list[dict]:
                    ea.model, ea.cost_path
             FROM episode_analyses ea
             JOIN episodes e ON e.episode_key = ea.episode_key
+            WHERE ea.summary_source = 'transcript'
+              AND ea.transcription_error IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM episode_analyses newer
+                  WHERE newer.episode_key = ea.episode_key
+                    AND newer.summary_source = 'transcript'
+                    AND newer.transcription_error IS NULL
+                    AND (newer.analysis_created_at > ea.analysis_created_at
+                         OR (newer.analysis_created_at = ea.analysis_created_at AND newer.id > ea.id))
+              )
+            ORDER BY ea.analysis_created_at DESC, ea.id DESC
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_transcription_history(db_path: Path) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT ea.id, ea.episode_key, e.podcast_source,
+                   e.title AS episode_title, ea.analysis_created_at,
+                   ea.summary_source, ea.digest_date, ea.transcription_error,
+                   (SELECT successful.id FROM episode_analyses successful
+                    WHERE successful.episode_key = ea.episode_key
+                      AND successful.summary_source = 'transcript'
+                      AND successful.transcription_error IS NULL
+                    ORDER BY successful.analysis_created_at DESC, successful.id DESC
+                    LIMIT 1) AS successful_analysis_id,
+                   COUNT(DISTINCT ddi.daily_digest_id) AS daily_digest_count,
+                   COUNT(DISTINCT sr.report_id) AS synthesis_report_count
+            FROM episode_analyses ea
+            JOIN episodes e ON e.episode_key = ea.episode_key
+            LEFT JOIN daily_digest_items ddi ON ddi.episode_analysis_id = ea.id
+            LEFT JOIN source_references sr ON sr.episode_analysis_id = ea.id
+            WHERE ea.summary_source <> 'transcript' OR ea.transcription_error IS NOT NULL
+            GROUP BY ea.id
             ORDER BY ea.analysis_created_at DESC, ea.id DESC
             """
         ).fetchall()

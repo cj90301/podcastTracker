@@ -8,8 +8,8 @@
 
 <dl class="meta-grid">
   <div><dt>報告類型</dt><dd>{{ report.report_type }}</dd></div>
-  <div><dt>期間</dt><dd>{{ report.period_start }} 至 {{ report.period_end }}</dd></div>
-  <div><dt>產生時間</dt><dd>{{ report.generated_at }}</dd></div>
+  <div><dt>期間</dt><dd>{{ report.period_start | datetime }} 至 {{ report.period_end | datetime }}</dd></div>
+  <div><dt>產生時間</dt><dd>{{ report.generated_at | datetime }}</dd></div>
   <div><dt>輸入分析數</dt><dd>{{ report.input_analysis_count }}</dd></div>
   <div><dt>Prompt</dt><dd>{{ report.prompt_version or "未記錄" }}</dd></div>
   <div><dt>Model</dt><dd>{{ report.model or "未記錄" }}</dd></div>
@@ -53,7 +53,7 @@
   {% for ref in references %}
     <li>
       <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
-      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }} · {{ ref.mention_type }}</span>
+      <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at | datetime }} · {{ ref.mention_type }}</span>
       <p>{{ ref.evidence_snippet }}</p>
     </li>
   {% else %}

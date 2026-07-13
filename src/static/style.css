@@ -56,6 +56,7 @@ dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .status-completed { background: #ecfdf3; color: #166534; }
 .status-empty { background: #f3f4f6; color: #374151; }
 .status-failed { background: #fef2f2; color: #991b1b; }
+.history-unresolved { color: #991b1b !important; font-weight: 600; }
 .columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));

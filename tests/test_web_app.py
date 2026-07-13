@@ -285,6 +285,8 @@ def test_seeded_report_episode_company_and_topic_pages(tmp_path):
     assert "Source References" in report.text
     assert "台積電" in report.text
     assert "AI server demand" in episode.text
+    assert "2026/06/18 09:00:00" in episode.text
+    assert "2026-06-18T09:00:00+08:00" not in episode.text
     assert "episode-v1" in episode.text
     assert "題材 Signals" in episode.text
     assert "公司 Signals" in episode.text
@@ -302,6 +304,53 @@ def test_seeded_report_episode_company_and_topic_pages(tmp_path):
     assert source.status_code == 200
     assert "AI Server" in source.text
     assert "台積電" in source.text
+
+
+def test_analysis_pages_only_show_latest_successful_transcript_and_history_shows_fallback(tmp_path):
+    db_path = tmp_path / "podcast_tracker.db"
+    store = EpisodeAnalysisStore(db_path)
+    episode = sample_episode()
+    fallback_id = store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="RSS fallback body",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T08:00:00+08:00"),
+            summary_source="description_fallback",
+            digest_date="2026-06-18",
+            transcription_error="timeout",
+        )
+    )
+    older_id = store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="older transcript body",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-18",
+        )
+    )
+    latest_id = store.save_episode_analysis(
+        EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="latest transcript body",
+            analysis_created_at=datetime.fromisoformat("2026-06-18T10:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-18",
+        )
+    )
+    client = client_for(db_path)
+
+    listing = client.get("/analyses")
+    history = client.get("/transcription-history")
+
+    assert f'/episodes/{latest_id}' in listing.text
+    assert f'/episodes/{older_id}' not in listing.text
+    assert client.get(f"/episodes/{fallback_id}").status_code == 404
+    assert client.get(f"/episodes/{older_id}").status_code == 200
+    assert "RSS fallback body" not in history.text
+    assert "description_fallback" in history.text
+    assert "timeout" in history.text
+    assert f"Analysis #{latest_id}" in history.text
 
 
 def test_report_pages_show_empty_and_failed_states(tmp_path):
