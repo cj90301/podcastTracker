@@ -67,11 +67,10 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - 建立 `data/logs/`，記錄 RSS 抓取、下載、壓縮、轉錄、摘要、成本、寄信與錯誤。
 - 加入 config validation，檢查 JSON 格式、source name 不重複、RSS URL 不空，以及 `enabled`、`category`、`priority` 的預設行為。
 - 部分 RSS 或 episode 失敗時不中斷整批流程。
-- 音檔不存在但有 RSS description 時，用 description 產生摘要並標示「未轉錄，僅依 RSS description 摘要」。
-- 轉錄失敗且 description 可用時，fallback 到 description 摘要，並標示「轉錄失敗，改用 RSS description 摘要」。
-- 若轉錄失敗且 description 不可用，列入「失敗需人工確認」，不寫入 state。
+- RSS description 僅作為 episode metadata，不得作為 Episode Analysis 的內容來源。
+- 音檔不存在或轉錄失敗時，列入「失敗需人工確認」，不建立 Episode Analysis、不加入 Daily Digest item，也不寫入成功 state。
 - `data/state.json` 記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`；email 未成功寄出時不得寫入 state。
-- `--force` 可把 `description_fallback` 摘要升級成完整 `transcript` 摘要，並重新寄出。
+- `--force` 可在取得 transcript 後重新處理先前失敗的 episode。
 
 ### 驗收標準
 

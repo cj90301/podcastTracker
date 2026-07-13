@@ -65,13 +65,13 @@ py -m venv .venv
 data\digests\YYYY-MM-DD.txt
 ```
 
-先不更新已處理狀態，只看流程與輸出：
+只檢查 RSS 是否可抓取，並列出目標日期的新集數；不下載音檔、不轉錄、不呼叫 OpenAI、不產生 digest：
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --dry-run
 ```
 
-回看最近 7 天，用於第一次測試：
+回看最近 7 天的 RSS 集數，用於第一次測試：
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --lookback-days 7 --dry-run
@@ -109,7 +109,7 @@ data\costs\
 - 沒有新集數時仍寄出 email，列出所有追蹤頻道。
 - 部分 RSS 或 episode 失敗時仍寄出 email，並列出失敗原因供人工確認。
 - email 成功寄出後才更新 `data/state.json`；email 失敗時不更新 state，讓下次排程可重試。
-- `--dry-run --send-email` 的規劃行為是只預覽 recipient、subject、body，不連 SMTP、不寫 state。
+- `--dry-run` 只做 RSS 檢查與集數列出；即使加上 `--send-email` 也不會寄信、不會預覽 digest body、不會寫 state。
 
 ## ffmpeg 測試
 
@@ -160,7 +160,7 @@ AUDIO_SAMPLE_RATE=16000
 
 預設會建立兩個互不混用的工作：
 
-- `Podcast Finance Digest Daily Radar`：每天 07:00 執行 daily radar 並寄信。
+- `Podcast Finance Digest Daily Radar`：每天 00:00 執行前一天的 daily radar 並寄信。例如 7/9 00:00 會處理 7/8 00:00 到 7/8 23:59 的資料。
 - `Podcast Finance Digest Synthesis Reports`：每週一、四 08:00 產生題材熱度與共識報告並寄信。
 
 只註冊其中一條流程：
@@ -172,10 +172,10 @@ AUDIO_SAMPLE_RATE=16000
 
 或手動建立 daily radar：
 
-- 觸發程序：每天 07:00
+- 觸發程序：每天 00:00
 - 動作：啟動程式
 - 程式或指令碼：`.\.venv\Scripts\python.exe`
-- 新增引數：`.\src\podcast_digest.py --send-email`
+- 新增引數：`.\src\podcast_digest.py --date yesterday --send-email`
 - 起始位置：專案根目錄
 
 手動建立 Monday/Thursday synthesis report：
@@ -200,8 +200,13 @@ docs\scheduled-delivery-validation.md
 - 摘要成本以每集獨立分析為單位；每日 digest 只負責組裝每集摘要與狀態資訊。
 - 規劃中的 state entry 會記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`，讓 state 同時代表「已交付」。
 - 音檔、壓縮音檔與切段音檔會先保留；規劃保留 30 天後由手動命令清理。
-- 若想先只用節目描述測摘要，把 `.env` 的 `TRANSCRIBE_AUDIO=false`。
+- Episode Analysis 必須有成功 transcript；`TRANSCRIBE_AUDIO=false` 不會改用 RSS description 產生內容。
+- 壓縮音檔預設每 20 分鐘切段後轉錄；若片段仍超過大小上限，會再縮短片段。
+- 每個轉錄片段可獨立重試，成功片段不會因後續片段暫時失敗而重跑。
+- 轉錄或分析失敗的 episode 會進入持久化 retry queue，即使跨日期也會依退避時間重試；達嘗試上限後改列人工確認。
 - 模型可調整：`OPENAI_TRANSCRIBE_MODEL`、`OPENAI_SUMMARY_MODEL`。
+- 轉錄行為可調整：`TRANSCRIBE_SEGMENT_SECONDS`、`TRANSCRIBE_MAX_RETRIES`、`TRANSCRIBE_RETRY_BACKOFF_SECONDS`、`OPENAI_TRANSCRIBE_TIMEOUT_SECONDS`。
+- Episode retry 可調整：`EPISODE_RETRY_MAX_ATTEMPTS`、`EPISODE_RETRY_BACKOFF_SECONDS`、`EPISODE_RETRY_MAX_BACKOFF_SECONDS`。
 - 成本估算會寫入 `data/costs/`，實際帳單仍以 OpenAI usage dashboard 為準。
 - 每日 email 規劃顯示預估總成本與每集小計；token、模型、音檔大小等細節保留在 `data/costs/`。
 - 可用 `.env` 調整估算單價：

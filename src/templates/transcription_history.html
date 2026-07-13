@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}轉錄歷史{% endblock %}
+{% block content %}
+<section class="page-header">
+  <h1>轉錄歷史</h1>
+  <p class="muted">保留未使用逐字稿產生或轉錄失敗的歷史 Episode Analysis，供資料修復與稽核。</p>
+</section>
+<ul class="report-list">
+{% for analysis in analyses %}
+  <li>
+    <strong>{{ analysis.episode_title }}</strong>
+    <span>{{ analysis.podcast_source }}</span>
+    <span>Analysis ID: {{ analysis.id }} · Created: {{ analysis.analysis_created_at | datetime }} · Digest Date: {{ analysis.digest_date }}</span>
+    <span>Summary Source: {{ analysis.summary_source }}</span>
+    <span>Transcription Error: {{ analysis.transcription_error or "未記錄" }}</span>
+    <span>Daily Digest references: {{ analysis.daily_digest_count }} · Synthesis Report references: {{ analysis.synthesis_report_count }}</span>
+    {% if analysis.successful_analysis_id %}
+      <span>最新成功版本：<a href="/episodes/{{ analysis.successful_analysis_id }}">Analysis #{{ analysis.successful_analysis_id }}</a></span>
+    {% else %}
+      <span class="history-unresolved">尚無成功的 transcript Analysis</span>
+    {% endif %}
+  </li>
+{% else %}
+  <li class="muted">沒有轉錄失敗或 fallback 歷史資料。</li>
+{% endfor %}
+</ul>
+{% endblock %}

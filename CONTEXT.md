@@ -5,7 +5,7 @@ This context describes a personal podcast finance-analysis system. It distinguis
 ## Language
 
 **Episode Analysis**:
-An analysis artifact produced for one podcast episode after transcription or RSS-description fallback. This is the primary source material for synthesis reports and the local web viewer.
+An analysis artifact produced for one podcast episode only after successful transcription. RSS descriptions are episode metadata and must not be used as analysis source material. This is the primary source material for synthesis reports and the local web viewer.
 _Avoid_: Summary, digest item, analysis result
 
 **Analysis Created At**:

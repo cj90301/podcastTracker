@@ -8,11 +8,14 @@ import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import smtplib
+import ssl
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import urllib.request
 from html import escape
 from dataclasses import dataclass
@@ -39,8 +42,6 @@ CONFIG_PATH = ROOT / "config" / "sources.json"
 SOURCE_ENGLISH_NAMES_PATH = ROOT / "config" / "source_english_names.json"
 PROMPT_YAML_PATH = ROOT / "config" / "analysis_prompts.yaml"
 PROMPT_YAML_EXAMPLE_PATH = ROOT / "config" / "analysis_prompts.yaml.example"
-PROMPT_PROPERTIES_PATH = ROOT / "config" / "analysis-prompts.properties"
-PROMPT_PROPERTIES_EXAMPLE_PATH = ROOT / "config" / "analysis-prompts.properties.example"
 DATA_DIR = ROOT / "data"
 ANALYSIS_DB_PATH = DATA_DIR / "podcast_tracker.db"
 STATE_PATH = DATA_DIR / "state.json"
@@ -51,7 +52,13 @@ COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
 COST_DIR = DATA_DIR / "costs"
 LOG_DIR = DATA_DIR / "logs"
-DEFAULT_SEGMENT_SECONDS = 600
+DEFAULT_SEGMENT_SECONDS = 1200
+DEFAULT_TRANSCRIBE_MAX_RETRIES = 3
+DEFAULT_TRANSCRIBE_RETRY_BACKOFF_SECONDS = 2.0
+DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS = 180.0
+DEFAULT_EPISODE_RETRY_MAX_ATTEMPTS = 3
+DEFAULT_EPISODE_RETRY_BACKOFF_SECONDS = 3600
+DEFAULT_EPISODE_RETRY_MAX_BACKOFF_SECONDS = 86400
 DEFAULT_AUDIO_BITRATE = "48k"
 DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
@@ -76,6 +83,7 @@ class CostTracker:
         audio_seconds: float | None,
         input_path: Path,
         submitted_paths: list[Path],
+        segment_results: list[dict] | None = None,
     ) -> None:
         usd_per_minute = env_float("TRANSCRIBE_USD_PER_MINUTE", DEFAULT_TRANSCRIBE_USD_PER_MINUTE)
         minutes = (audio_seconds or 0) / 60
@@ -88,7 +96,9 @@ class CostTracker:
                 "estimated_usd": round(minutes * usd_per_minute, 6) if audio_seconds is not None else None,
                 "input_path": str(input_path),
                 "input_bytes": input_path.stat().st_size if input_path.exists() else None,
-                "submitted_files": [
+                "submitted_files": segment_results
+                if segment_results is not None
+                else [
                     {
                         "path": str(path),
                         "bytes": path.stat().st_size if path.exists() else None,
@@ -162,11 +172,18 @@ class ProcessingError:
         return f"{self.source} - {episode} [{self.stage}]: {self.reason}"
 
 
+class EpisodeProcessingFailure(RuntimeError):
+    def __init__(self, stage: str, message: str) -> None:
+        super().__init__(message)
+        self.stage = stage
+
+
 @dataclass
 class EpisodeSummaryResult:
     summary: str
     summary_source: str
     transcription_error: str | None = None
+    transcript: str | None = None
 
 
 @dataclass
@@ -178,6 +195,87 @@ class PendingEpisodeAnalysis:
     digest_date: str
     transcription_error: str | None = None
     metadata: dict | None = None
+
+
+def episode_retry_snapshot(episode: Episode) -> dict:
+    return {
+        "source": episode.source_name,
+        "title": episode.title,
+        "guid": episode.guid,
+        "link": episode.link,
+        "pub_dt": episode.pub_dt.isoformat(),
+        "description": episode.description,
+        "audio_url": episode.audio_url,
+        "duration_seconds": episode.duration_seconds,
+    }
+
+
+def episode_from_retry_record(record: dict) -> Episode:
+    return Episode(
+        source_name=str(record["source"]),
+        title=str(record["title"]),
+        guid=str(record["guid"]),
+        link=str(record.get("link") or ""),
+        pub_dt=datetime.fromisoformat(str(record["pub_dt"])),
+        description=str(record.get("description") or ""),
+        audio_url=record.get("audio_url"),
+        duration_seconds=record.get("duration_seconds"),
+    )
+
+
+def retry_delay_seconds(attempts: int) -> int:
+    base = env_int(
+        "EPISODE_RETRY_BACKOFF_SECONDS",
+        DEFAULT_EPISODE_RETRY_BACKOFF_SECONDS,
+        minimum=1,
+    )
+    maximum = env_int(
+        "EPISODE_RETRY_MAX_BACKOFF_SECONDS",
+        DEFAULT_EPISODE_RETRY_MAX_BACKOFF_SECONDS,
+        minimum=1,
+    )
+    return min(base * (2 ** min(max(attempts - 1, 0), 30)), maximum)
+
+
+def record_episode_failure(
+    failed_episodes: dict,
+    *,
+    episode: Episode,
+    stage: str,
+    error: str,
+    failed_at: datetime,
+) -> dict:
+    existing = failed_episodes.get(episode.key) or {}
+    attempts = int(existing.get("attempts") or 0) + 1
+    max_attempts = env_int(
+        "EPISODE_RETRY_MAX_ATTEMPTS",
+        DEFAULT_EPISODE_RETRY_MAX_ATTEMPTS,
+        minimum=1,
+    )
+    record = {
+        **episode_retry_snapshot(episode),
+        "stage": stage,
+        "attempts": attempts,
+        "last_error": error,
+        "last_failed_at": failed_at.isoformat(),
+        "status": "manual_confirmation" if attempts >= max_attempts else "retry_scheduled",
+        "next_retry_at": None,
+    }
+    if attempts < max_attempts:
+        record["next_retry_at"] = (
+            failed_at + timedelta(seconds=retry_delay_seconds(attempts))
+        ).isoformat()
+    failed_episodes[episode.key] = record
+    return record
+
+
+def retry_is_eligible(record: dict, now: datetime) -> bool:
+    if record.get("status") != "retry_scheduled" or not record.get("next_retry_at"):
+        return False
+    next_retry_at = datetime.fromisoformat(str(record["next_retry_at"]))
+    if next_retry_at.tzinfo is None:
+        next_retry_at = next_retry_at.replace(tzinfo=now.tzinfo)
+    return next_retry_at <= now
 
 
 class RunLogger:
@@ -204,6 +302,17 @@ def env_float(name: str, default: str) -> float:
         return float(value)
     except ValueError as exc:
         raise RuntimeError(f"{name} must be a number, got: {value}") from exc
+
+
+def env_int(name: str, default: int, *, minimum: int = 0) -> int:
+    value = os.getenv(name, str(default))
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be an integer, got: {value}") from exc
+    if parsed < minimum:
+        raise RuntimeError(f"{name} must be at least {minimum}, got: {parsed}")
+    return parsed
 
 
 def create_openai_client():
@@ -345,10 +454,8 @@ def load_prompt_templates() -> dict[str, str]:
         prompt_path = PROMPT_YAML_PATH
     elif PROMPT_YAML_EXAMPLE_PATH.exists():
         prompt_path = PROMPT_YAML_EXAMPLE_PATH
-    elif PROMPT_PROPERTIES_PATH.exists():
-        prompt_path = PROMPT_PROPERTIES_PATH
     else:
-        prompt_path = PROMPT_PROPERTIES_EXAMPLE_PATH
+        raise RuntimeError(f"Prompt template file not found: {PROMPT_YAML_PATH}")
 
     prompts = load_prompt_file(prompt_path)
     required = ["episode_analysis_prompt"]
@@ -432,10 +539,32 @@ def selected_dates(target: date, lookback_days: int) -> set[date]:
     return {target - timedelta(days=offset) for offset in range(lookback_days + 1)}
 
 
+def resolve_target_date(date_arg: str | None, tz: ZoneInfo, *, now: datetime | None = None) -> date:
+    today = (now or datetime.now(tz)).date()
+    if not date_arg:
+        return today
+    normalized = date_arg.strip().lower()
+    if normalized == "today":
+        return today
+    if normalized == "yesterday":
+        return today - timedelta(days=1)
+    return date.fromisoformat(date_arg)
+
+
+def system_ssl_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
+        for store_name in ("ROOT", "CA"):
+            for certificate, encoding, _trust in ssl.enum_certificates(store_name):
+                if encoding == "x509_asn":
+                    context.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(certificate))
+    return context
+
+
 def download_audio(url: str, target: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "podcast-digest/0.1"})
-    with urllib.request.urlopen(request, timeout=120) as response:
+    with urllib.request.urlopen(request, timeout=120, context=system_ssl_context()) as response:
         with target.open("wb") as file:
             shutil.copyfileobj(response, file)
     return target
@@ -510,64 +639,76 @@ def get_ffmpeg_version(ffmpeg: str) -> str:
 
 def split_audio_if_needed(audio_path: Path, max_mb: int, segment_dir: Path | None = None) -> list[Path]:
     max_bytes = max_mb * 1024 * 1024
-    if audio_path.stat().st_size <= max_bytes:
+    segment_seconds = env_int("TRANSCRIBE_SEGMENT_SECONDS", DEFAULT_SEGMENT_SECONDS, minimum=1)
+    audio_seconds = get_audio_duration_seconds(audio_path)
+    if (
+        audio_path.stat().st_size <= max_bytes
+        and audio_seconds is not None
+        and audio_seconds <= segment_seconds
+    ):
         return [audio_path]
 
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError(
-            f"{audio_path.name} is larger than {max_mb} MB. Install ffmpeg, set FFMPEG_PATH, "
+            f"{audio_path.name} must be split for transcription. Install ffmpeg, set FFMPEG_PATH, "
             "or set TRANSCRIBE_AUDIO=false."
         )
 
-    segment_dir = segment_dir or (audio_path.parent / "segments")
+    segment_dir = segment_dir or (audio_path.parent / f"{audio_path.stem}_segments")
     segment_dir.mkdir(parents=True, exist_ok=True)
     pattern = str(segment_dir / "part_%03d.mp3")
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-i",
-        str(audio_path),
-        "-f",
-        "segment",
-        "-segment_time",
-        str(DEFAULT_SEGMENT_SECONDS),
-        "-c",
-        "copy",
-        pattern,
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    parts = sorted(segment_dir.glob("part_*.mp3"))
-
-    if result.returncode != 0 or not parts or any(part.stat().st_size > max_bytes for part in parts):
-        for part in parts:
+    reencode = False
+    last_error = ""
+    for _ in range(10):
+        for part in segment_dir.glob("part_*.mp3"):
             part.unlink(missing_ok=True)
-        cmd = [
-            ffmpeg,
-            "-y",
-            "-i",
-            str(audio_path),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            os.getenv("AUDIO_SAMPLE_RATE", DEFAULT_AUDIO_SAMPLE_RATE),
-            "-b:a",
-            os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE),
-            "-f",
-            "segment",
-            "-segment_time",
-            str(DEFAULT_SEGMENT_SECONDS),
-            pattern,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = [ffmpeg, "-y", "-i", str(audio_path), "-vn"]
+        if reencode:
+            cmd.extend(
+                [
+                    "-ac",
+                    "1",
+                    "-ar",
+                    os.getenv("AUDIO_SAMPLE_RATE", DEFAULT_AUDIO_SAMPLE_RATE),
+                    "-b:a",
+                    os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE),
+                ]
+            )
+        else:
+            cmd.extend(["-c", "copy"])
+        cmd.extend(["-f", "segment", "-segment_time", str(segment_seconds), pattern])
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         parts = sorted(segment_dir.glob("part_*.mp3"))
+        if result.returncode != 0 or not parts:
+            last_error = result.stderr.strip()
+            if not reencode:
+                reencode = True
+                continue
+            raise RuntimeError(f"ffmpeg failed to split audio: {last_error}")
+        largest_part = max(part.stat().st_size for part in parts)
+        if largest_part <= max_bytes:
+            return parts
 
-    if result.returncode != 0 or not parts:
-        raise RuntimeError(f"ffmpeg failed to split audio: {result.stderr.strip()}")
-    if any(part.stat().st_size > max_bytes for part in parts):
-        raise RuntimeError(f"Some audio segments are still larger than {max_mb} MB.")
-    return parts
+        next_seconds = max(1, int(segment_seconds * max_bytes / largest_part * 0.9))
+        if next_seconds >= segment_seconds:
+            next_seconds = max(1, segment_seconds // 2)
+        if next_seconds == segment_seconds:
+            break
+        segment_seconds = next_seconds
+        reencode = True
+
+    for part in segment_dir.glob("part_*.mp3"):
+        if part.stat().st_size > max_bytes:
+            last_error = f"{part.name} is larger than {max_mb} MB"
+            break
+    raise RuntimeError(f"Unable to create transcription segments under the size limit: {last_error}")
 
 
 def compress_audio(input_path: Path, output_path: Path) -> Path:
@@ -701,29 +842,149 @@ def transcribe_audio_file(
     audio_path: Path,
     max_mb: int,
     cost_tracker: CostTracker | None = None,
+    run_logger: RunLogger | None = None,
 ) -> str:
     model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
     parts = split_audio_if_needed(audio_path, max_mb=max_mb)
     audio_seconds = get_audio_duration_seconds(audio_path)
+    return transcribe_audio_parts(
+        client,
+        parts,
+        model=model,
+        input_path=audio_path,
+        audio_seconds=audio_seconds,
+        cost_tracker=cost_tracker,
+        run_logger=run_logger,
+    )
+
+
+def transcribe_audio_parts(
+    client,
+    parts: list[Path],
+    *,
+    model: str,
+    input_path: Path,
+    audio_seconds: float | None,
+    cost_tracker: CostTracker | None,
+    run_logger: RunLogger | None = None,
+) -> str:
+    max_retries = env_int("TRANSCRIBE_MAX_RETRIES", DEFAULT_TRANSCRIBE_MAX_RETRIES, minimum=0)
+    backoff_seconds = env_float(
+        "TRANSCRIBE_RETRY_BACKOFF_SECONDS",
+        str(DEFAULT_TRANSCRIBE_RETRY_BACKOFF_SECONDS),
+    )
+    if backoff_seconds < 0:
+        raise RuntimeError("TRANSCRIBE_RETRY_BACKOFF_SECONDS must be zero or greater.")
+    timeout_seconds = env_float(
+        "OPENAI_TRANSCRIBE_TIMEOUT_SECONDS",
+        str(DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS),
+    )
+    if timeout_seconds <= 0:
+        raise RuntimeError("OPENAI_TRANSCRIBE_TIMEOUT_SECONDS must be greater than zero.")
 
     transcripts: list[str] = []
-    for index, part in enumerate(parts, start=1):
-        print(f"  transcribing segment {index}/{len(parts)}: {part.name}")
-        with part.open("rb") as audio_file:
-            result = client.audio.transcriptions.create(
+    segment_results: list[dict] = []
+    try:
+        for index, part in enumerate(parts, start=1):
+            segment_duration = get_audio_duration_seconds(part)
+            segment_bytes = part.stat().st_size if part.exists() else None
+            segment_started = time.monotonic()
+            record = {
+                "path": str(part),
+                "bytes": segment_bytes,
+                "duration_seconds": round(segment_duration, 3) if segment_duration is not None else None,
+                "status": "pending",
+                "attempts": 0,
+                "elapsed_seconds": None,
+                "error": None,
+                "retry_errors": [],
+            }
+            segment_results.append(record)
+            for attempt in range(1, max_retries + 2):
+                record["attempts"] = attempt
+                print(f"  transcribing segment {index}/{len(parts)} attempt {attempt}: {part.name}")
+                if run_logger:
+                    run_logger.log(
+                        "transcription",
+                        "transcription segment started",
+                        segment=index,
+                        segments=len(parts),
+                        attempt=attempt,
+                        duration_seconds=record["duration_seconds"],
+                        bytes=segment_bytes,
+                        path=part,
+                    )
+                try:
+                    with part.open("rb") as audio_file:
+                        result = client.audio.transcriptions.create(
+                            model=model,
+                            file=audio_file,
+                            language="zh",
+                            response_format="text",
+                            timeout=timeout_seconds,
+                        )
+                    transcripts.append(str(result).strip())
+                    record["status"] = "completed"
+                    record["error"] = None
+                    record["elapsed_seconds"] = round(time.monotonic() - segment_started, 3)
+                    if run_logger:
+                        run_logger.log(
+                            "transcription",
+                            "transcription segment completed",
+                            segment=index,
+                            segments=len(parts),
+                            attempts=attempt,
+                            duration_seconds=record["duration_seconds"],
+                            bytes=segment_bytes,
+                            elapsed_seconds=record["elapsed_seconds"],
+                            path=part,
+                        )
+                    break
+                except Exception as exc:
+                    error = sanitize_error(exc)
+                    record["error"] = error
+                    record["retry_errors"].append(error)
+                    if attempt > max_retries:
+                        record["status"] = "failed"
+                        record["elapsed_seconds"] = round(time.monotonic() - segment_started, 3)
+                        if run_logger:
+                            run_logger.log(
+                                "transcription",
+                                "transcription segment failed",
+                                segment=index,
+                                segments=len(parts),
+                                attempts=attempt,
+                                duration_seconds=record["duration_seconds"],
+                                bytes=segment_bytes,
+                                elapsed_seconds=record["elapsed_seconds"],
+                                path=part,
+                                error=error,
+                            )
+                        raise RuntimeError(error) from exc
+                    delay = backoff_seconds * attempt
+                    if run_logger:
+                        run_logger.log(
+                            "transcription",
+                            "transcription segment retrying",
+                            segment=index,
+                            segments=len(parts),
+                            attempt=attempt,
+                            next_attempt=attempt + 1,
+                            delay_seconds=delay,
+                            path=part,
+                            error=error,
+                        )
+                    if delay:
+                        time.sleep(delay)
+    finally:
+        if cost_tracker:
+            cost_tracker.add_transcription(
                 model=model,
-                file=audio_file,
-                language="zh",
-                response_format="text",
+                audio_seconds=audio_seconds,
+                input_path=input_path,
+                submitted_paths=parts,
+                segment_results=segment_results,
             )
-        transcripts.append(str(result).strip())
-    if cost_tracker:
-        cost_tracker.add_transcription(
-            model=model,
-            audio_seconds=audio_seconds,
-            input_path=audio_path,
-            submitted_paths=parts,
-        )
     return "\n\n".join(part for part in transcripts if part)
 
 
@@ -768,25 +1029,15 @@ def transcribe_episode(
         parts = split_audio_if_needed(compressed_path, max_mb=max_mb)
         audio_seconds = episode.duration_seconds or get_audio_duration_seconds(compressed_path)
 
-        transcripts: list[str] = []
-        for index, part in enumerate(parts, start=1):
-            print(f"  transcribing segment {index}/{len(parts)}: {part.name}")
-            with part.open("rb") as audio_file:
-                result = client.audio.transcriptions.create(
-                    model=model,
-                    file=audio_file,
-                    language="zh",
-                    response_format="text",
-                )
-            transcripts.append(str(result).strip())
-        if cost_tracker:
-            cost_tracker.add_transcription(
-                model=model,
-                audio_seconds=float(audio_seconds) if audio_seconds is not None else None,
-                input_path=compressed_path,
-                submitted_paths=parts,
-            )
-    return "\n\n".join(part for part in transcripts if part)
+        return transcribe_audio_parts(
+            client,
+            parts,
+            model=model,
+            input_path=compressed_path,
+            audio_seconds=float(audio_seconds) if audio_seconds is not None else None,
+            cost_tracker=cost_tracker,
+            run_logger=run_logger,
+        )
 
 
 def safe_filename(value: str) -> str:
@@ -902,7 +1153,13 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
 
             cost_tracker = CostTracker()
             run_logger.log("transcription", "transcribing audio", source=episode.source_name, episode=episode.title)
-            transcript = transcribe_audio_file(client, compressed_path, max_mb=max_mb, cost_tracker=cost_tracker)
+            transcript = transcribe_audio_file(
+                client,
+                compressed_path,
+                max_mb=max_mb,
+                cost_tracker=cost_tracker,
+                run_logger=run_logger,
+            )
             transcript_path.write_text(transcript, encoding="utf-8")
 
             run_logger.log("summary", "summarizing episode", source=episode.source_name, episode=episode.title)
@@ -1045,9 +1302,9 @@ def call_openai_chat(
 
 def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: CostTracker | None = None) -> str:
     model = os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini")
-    source_text = transcript.strip() if transcript.strip() else episode.description
+    source_text = transcript.strip()
     if not source_text:
-        source_text = "(沒有可用文字稿或節目描述)"
+        raise RuntimeError("Transcript is required for Episode Analysis.")
 
     prompt = render_prompt_template(
         "episode_analysis_prompt",
@@ -1067,22 +1324,6 @@ def summarize_episode(client, episode: Episode, transcript: str, cost_tracker: C
         cost_tracker=cost_tracker,
         purpose="episode_analysis",
     )
-
-
-def has_usable_description(episode: Episode) -> bool:
-    return bool(normalize_text(episode.description))
-
-
-def label_description_summary(summary: str, summary_source: str, transcription_error: str | None = None) -> str:
-    if summary_source == "transcript":
-        return summary
-
-    label = "[description-only]" if summary_source == "description_only" else "[description-fallback]"
-    lines = [label]
-    if transcription_error:
-        lines.append(f"Transcription error: {transcription_error}")
-    lines.append(summary)
-    return "\n".join(lines)
 
 
 def summarize_episode_for_digest(
@@ -1110,36 +1351,36 @@ def summarize_episode_for_digest(
             transcription_error = sanitize_error(exc)
             run_logger.log(
                 "transcription",
-                "transcription failed; checking description fallback",
+                "transcription failed; transcript required for episode analysis",
                 source=episode.source_name,
                 episode=episode.title,
                 error=transcription_error,
             )
 
-    if transcript.strip():
-        summary_source = "transcript"
-    elif has_usable_description(episode):
-        summary_source = "description_fallback" if transcription_error else "description_only"
-    else:
+    if not transcript.strip():
         if transcription_error:
-            raise RuntimeError(
-                f"Transcription failed ({transcription_error}) and no usable RSS description; "
-                "manual confirmation required."
+            raise EpisodeProcessingFailure(
+                "transcription",
+                f"Transcription failed ({transcription_error}); transcript is required for Episode Analysis."
             )
-        raise RuntimeError("No transcript or usable RSS description; manual confirmation required.")
+        raise EpisodeProcessingFailure("transcription", "Transcript is required for Episode Analysis.")
 
     run_logger.log(
         "summary",
         "summarizing episode",
         source=episode.source_name,
         episode=episode.title,
-        summary_source=summary_source,
+        summary_source="transcript",
     )
-    summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    try:
+        summary = summarize_episode(client, episode, transcript, cost_tracker=cost_tracker)
+    except Exception as exc:
+        raise EpisodeProcessingFailure("summary", sanitize_error(exc)) from exc
     return EpisodeSummaryResult(
-        summary=label_description_summary(summary, summary_source, transcription_error),
-        summary_source=summary_source,
-        transcription_error=transcription_error,
+        summary=summary,
+        summary_source="transcript",
+        transcription_error=None,
+        transcript=transcript,
     )
 
 
@@ -1487,7 +1728,7 @@ def build_email_html(subject: str, body: str) -> str:
         "<title>{}</title>".format(escape(subject)),
         "<style>",
         "body { margin: 0; padding: 0; background: #f6f7fb; color: #172033; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }",
-        ".wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }",
+        ".wrap { max-width: 1024px; margin: 0 auto; padding: 24px 16px 40px; }",
         ".card { background: #fff; border: 1px solid #e7ebf3; border-radius: 12px; overflow: hidden; box-shadow: 0 6px 24px rgba(18, 28, 45, 0.06); }",
         ".hero { background: linear-gradient(135deg, #0f172a, #334155); color: #fff; padding: 24px 28px; }",
         ".hero h1 { margin: 0 0 8px; font-size: 24px; line-height: 1.2; }",
@@ -1502,6 +1743,18 @@ def build_email_html(subject: str, body: str) -> str:
         "li { margin: 6px 0; line-height: 1.6; }",
         ".muted { color: #64748b; }",
         ".section-gap { height: 8px; }",
+        ".company-topic-card { margin: 14px 0 18px; padding: 16px 18px; border: 1px solid #dbe5f4; border-radius: 10px; background: #f8fafc; }",
+        ".topic-heading { margin: 0 0 12px; line-height: 1.5; }",
+        ".field-label { display: inline-block; margin-right: 8px; padding: 2px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; }",
+        ".topic-name { color: #0f172a; font-size: 17px; font-weight: 800; }",
+        ".related-company-label { margin: 10px 0 8px; color: #475569; font-size: 13px; font-weight: 700; }",
+        ".company-row { margin: 8px 0; padding: 10px 12px; border-left: 4px solid #2563eb; border-radius: 6px; background: #ffffff; }",
+        ".company-name { display: inline-block; margin: 0 8px 4px 0; color: #0f172a; font-weight: 800; }",
+        ".company-analysis { color: #334155; line-height: 1.65; }",
+        ".stance-badge { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; white-space: nowrap; }",
+        ".stance-neutral { background: #f1f5f9; color: #64748b; }",
+        ".stance-bullish { background: #fee2e2; color: #dc2626; }",
+        ".stance-bearish { background: #dcfce7; color: #16a34a; }",
         "</style>",
         "</head>",
         "<body>",
@@ -1509,7 +1762,6 @@ def build_email_html(subject: str, body: str) -> str:
         "<div class=\"card\">",
         "<div class=\"hero\">",
         f"<h1>{escape(subject)}</h1>",
-        "<p>KOL 共識雷達與節目分析整理</p>",
         "</div>",
         "<div class=\"content\">",
     ]
@@ -1521,6 +1773,8 @@ def build_email_html(subject: str, body: str) -> str:
 def render_markdown_like_body(lines: list[str]) -> list[str]:
     rendered: list[str] = []
     in_list = False
+    in_company_section = False
+    in_company_topic = False
 
     def close_list() -> None:
         nonlocal in_list
@@ -1528,29 +1782,119 @@ def render_markdown_like_body(lines: list[str]) -> list[str]:
             rendered.append("</ul>")
             in_list = False
 
+    def close_company_topic() -> None:
+        nonlocal in_company_topic
+        if in_company_topic:
+            rendered.append("</div>")
+            in_company_topic = False
+
+    def split_company_line(value: str) -> tuple[str, str] | None:
+        if ":" in value:
+            name, analysis = value.split(":", 1)
+        elif "：" in value:
+            name, analysis = value.split("：", 1)
+        else:
+            return None
+        name = name.strip()
+        analysis = analysis.strip()
+        if not name or not analysis:
+            return None
+        return name, analysis
+
+    def extract_stance(value: str) -> tuple[str, str | None, str | None, str | None]:
+        stance_styles = [
+            ("中性偏多", "中性偏多", "▲", "stance-bullish"),
+            ("偏多", "中性偏多", "▲", "stance-bullish"),
+            ("看多", "看多", "▲▲▲", "stance-bullish"),
+            ("中性偏空", "中性偏空", "▼", "stance-bearish"),
+            ("偏空", "中性偏空", "▼", "stance-bearish"),
+            ("看空", "看空", "▼▼▼", "stance-bearish"),
+            ("中性", "中性", "●", "stance-neutral"),
+        ]
+        trimmed = value.rstrip()
+        punctuation = "。．.；;，,"
+        for raw_label, display_label, symbol, css_class in stance_styles:
+            candidate = trimmed.rstrip(punctuation)
+            if candidate.endswith(raw_label):
+                analysis = candidate[: -len(raw_label)].rstrip(punctuation).rstrip()
+                return analysis, display_label, symbol, css_class
+            match = re.search(rf"(?P<analysis>.*?)\s*{re.escape(raw_label)}(?P<citation>（[^）]+）)$", candidate)
+            if match:
+                analysis = match.group("analysis").rstrip(punctuation).rstrip()
+                citation = match.group("citation")
+                return f"{analysis}{citation}", display_label, symbol, css_class
+        return value, None, None, None
+
     for raw_line in lines:
         line = raw_line.rstrip()
         stripped = line.strip()
         if not stripped:
             close_list()
+            close_company_topic()
             rendered.append("<div class=\"section-gap\"></div>")
             continue
         if stripped.startswith("# "):
             close_list()
+            close_company_topic()
+            in_company_section = False
             rendered.append(f"<h2>{escape(stripped[2:].strip())}</h2>")
             continue
         if stripped.startswith("## "):
             close_list()
-            rendered.append(f"<h2>{escape(stripped[3:].strip())}</h2>")
+            close_company_topic()
+            heading = stripped[3:].strip()
+            in_company_section = heading == "三、公司"
+            rendered.append(f"<h2>{escape(heading)}</h2>")
             continue
         if stripped.startswith("### "):
             close_list()
+            close_company_topic()
             rendered.append(f"<h3>{escape(stripped[4:].strip())}</h3>")
             continue
         if stripped.startswith("#### "):
             close_list()
+            close_company_topic()
             rendered.append(f"<h4>{escape(stripped[5:].strip())}</h4>")
             continue
+        if in_company_section and stripped.startswith("題材:"):
+            close_list()
+            close_company_topic()
+            topic_name = stripped.split(":", 1)[1].strip()
+            rendered.append("<div class=\"company-topic-card\">")
+            rendered.append(
+                "<p class=\"topic-heading\">"
+                "<span class=\"field-label\">題材</span>"
+                f"<span class=\"topic-name\">{escape(topic_name)}</span>"
+                "</p>"
+            )
+            in_company_topic = True
+            continue
+        if in_company_section and stripped in {"相關公司:", "相關公司："}:
+            close_list()
+            if not in_company_topic:
+                rendered.append("<div class=\"company-topic-card\">")
+                in_company_topic = True
+            rendered.append("<p class=\"related-company-label\">相關公司</p>")
+            continue
+        if in_company_section and in_company_topic:
+            company_line = split_company_line(stripped)
+            if company_line:
+                close_list()
+                company_name, analysis = company_line
+                analysis, stance_label, stance_symbol, stance_class = extract_stance(analysis)
+                stance_html = (
+                    f"<span class=\"stance-badge {stance_class}\">{escape(stance_symbol)} {escape(stance_label)}</span>"
+                    if stance_label and stance_symbol and stance_class
+                    else ""
+                )
+                rendered.append(
+                    "<div class=\"company-row\">"
+                    f"<span class=\"company-name\">{escape(company_name)}</span>"
+                    f"<span class=\"company-analysis\">{escape(analysis)}</span>"
+                    f"{stance_html}"
+                    "</div>"
+                )
+                continue
         if stripped.startswith(("- ", "* ")):
             if not in_list:
                 rendered.append("<ul>")
@@ -1561,6 +1905,7 @@ def render_markdown_like_body(lines: list[str]) -> list[str]:
         rendered.append(f"<p>{escape(stripped)}</p>")
 
     close_list()
+    close_company_topic()
     return rendered
 
 
@@ -1631,11 +1976,11 @@ def create_run_logger(target: date, run_kind: str = "run") -> RunLogger:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create a daily finance podcast digest.")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
-    parser.add_argument("--date", help="Target local date, YYYY-MM-DD. Defaults to today.")
+    parser.add_argument("--date", help="Target local date, YYYY-MM-DD, today, or yesterday. Defaults to today.")
     parser.add_argument("--lookback-days", type=int, default=0)
     parser.add_argument("--source-name", help="Only process the podcast source with this exact name.")
     parser.add_argument("--latest-only", action="store_true", help="Process the latest episode for --source-name.")
-    parser.add_argument("--dry-run", action="store_true", help="Preview output without updating processed state.")
+    parser.add_argument("--dry-run", action="store_true", help="Check RSS availability and matching episodes only.")
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
@@ -1645,6 +1990,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--send-telegram-file", type=Path, help="Send a single local file as a Telegram attachment.")
     parser.add_argument("--telegram-caption", default="", help="Caption used with --send-telegram-file.")
     parser.add_argument("--backfill-analyses", action="store_true", help="Import existing analysis artifacts into SQLite.")
+    parser.add_argument(
+        "--repair-digest-date",
+        help="Repair fallback Episode Analyses and rebuild one historical Daily Digest (YYYY-MM-DD).",
+    )
     parser.add_argument(
         "--generate-synthesis",
         choices=["scheduled"],
@@ -1793,8 +2142,146 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
         run_logger.close()
 
 
+def backup_analysis_database(target: date) -> Path:
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = DATA_DIR / f"podcast_tracker.db.before-repair-{target.isoformat()}-{timestamp}.bak"
+    with sqlite3.connect(ANALYSIS_DB_PATH) as source, sqlite3.connect(backup_path) as destination:
+        source.backup(destination)
+    with sqlite3.connect(backup_path) as connection:
+        result = connection.execute("PRAGMA integrity_check").fetchone()
+    if result is None or result[0] != "ok":
+        raise RuntimeError(f"Backup integrity check failed: {backup_path}")
+    return backup_path
+
+
+def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
+    if args.send_email:
+        raise RuntimeError("Historical repair never sends email. Confirm delivery in a separate command.")
+    target = date.fromisoformat(args.repair_digest_date)
+    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    episode_keys = store.list_episode_keys_for_digest_date(target.isoformat())
+    if not episode_keys:
+        raise RuntimeError(f"No Episode Analyses found for digest date {target.isoformat()}.")
+    existing = store.get_daily_digest(target.isoformat())
+
+    episodes: list[Episode] = []
+    unresolved: list[Episode] = []
+    for episode_key in episode_keys:
+        episode = store.get_episode(episode_key)
+        if episode is None:
+            raise RuntimeError(f"Episode metadata missing for {episode_key}.")
+        episodes.append(episode)
+        if store.get_latest_successful_episode_analysis(episode_key) is None:
+            unresolved.append(episode)
+
+    print(f"Repair date: {target.isoformat()}")
+    print(f"Episode count: {len(episodes)}")
+    print(f"Episodes requiring transcript analysis: {len(unresolved)}")
+    for episode in unresolved:
+        print(f"- {episode.source_name}: {episode.title}")
+    if existing is None:
+        print("Stored Daily Digest: missing (repair will not create a historical Digest implicitly)")
+    if args.dry_run:
+        print("Dry run: no backup, analysis, digest, or database changes were made.")
+        return 0
+    if existing is None:
+        raise RuntimeError(
+            f"Daily Digest {target.isoformat()} does not exist; refusing to create a historical Digest implicitly."
+        )
+
+    backup_path = backup_analysis_database(target)
+    print(f"Verified backup: {backup_path}")
+    run_logger = create_run_logger(target, "repair-digest")
+    cost_tracker = CostTracker()
+    client = create_openai_client() if unresolved else None
+    failures: list[str] = []
+    for episode in unresolved:
+        try:
+            result = summarize_episode_for_digest(
+                client,
+                episode,
+                transcribe_audio=True,
+                max_mb=int(os.getenv("AUDIO_MAX_MB", "24")),
+                cost_tracker=cost_tracker,
+                run_logger=run_logger,
+            )
+            created_at = datetime.now(tz)
+            TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+            transcript_path = TRANSCRIPT_DIR / f"{episode_slug(episode)}-repair-{target.isoformat()}.txt"
+            transcript_path.write_text(result.transcript or "", encoding="utf-8")
+            if transcript_path.stat().st_size == 0:
+                raise RuntimeError("Successful repair produced an empty transcript artifact.")
+            store.save_episode_analysis(
+                EpisodeAnalysisRecord(
+                    episode=episode,
+                    analysis_text=result.summary,
+                    analysis_created_at=created_at,
+                    summary_source="transcript",
+                    digest_date=target.isoformat(),
+                    model=os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"),
+                    transcript_path=transcript_path,
+                    metadata={"kol_radar_signals": build_episode_radar_metadata(result.summary)},
+                )
+            )
+        except Exception as exc:
+            failures.append(f"{episode.source_name}: {episode.title}: {sanitize_error(exc)}")
+    if failures:
+        run_logger.close()
+        raise RuntimeError("Repair stopped before Digest update:\n" + "\n".join(failures))
+
+    latest = [store.get_latest_successful_episode_analysis(key) for key in episode_keys]
+    if any(item is None for item in latest):
+        run_logger.close()
+        raise RuntimeError("Repair stopped because at least one episode still lacks a successful transcript Analysis.")
+    latest_analyses = [item for item in latest if item is not None]
+    episode_by_key = {episode.key: episode for episode in episodes}
+    episode_summaries = [
+        (episode_by_key[item.episode_key], item.analysis_text) for item in latest_analyses
+    ]
+    checked_sources = existing.checked_sources
+    no_new_sources = existing.no_new_sources
+    digest = build_daily_digest(
+        client or create_openai_client(), target, episode_summaries,
+        cost_tracker=cost_tracker, checked_sources=checked_sources,
+        no_new_sources=no_new_sources, processing_errors=[], run_logger=run_logger,
+    )
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    COST_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = OUTPUT_DIR / f"{target.isoformat()}.txt"
+    cost_path = COST_DIR / f"{target.isoformat()}-repair.json"
+    output_path.write_text(digest, encoding="utf-8")
+    cost_payload = {
+        "repair": True,
+        "target_date": target.isoformat(),
+        "backup_path": str(backup_path),
+        "episode_analysis_ids": [item.id for item in latest_analyses],
+        "costs": cost_tracker.summary(),
+    }
+    save_json(cost_path, cost_payload)
+    store.save_daily_digest(
+        DailyDigestRecord(
+            digest_date=target.isoformat(), generated_at=datetime.now(tz),
+            digest_markdown=digest, checked_sources=checked_sources,
+            no_new_sources=no_new_sources, errors=[],
+            episode_analysis_ids=[item.id for item in latest_analyses],
+            output_path=output_path, cost_path=cost_path, cost_metadata=cost_payload,
+            email_subject=build_daily_digest_subject(config, target),
+            email_status="repair_pending_confirmation",
+        )
+    )
+    with sqlite3.connect(ANALYSIS_DB_PATH) as connection:
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+        foreign_keys = connection.execute("PRAGMA foreign_key_check").fetchall()
+    run_logger.close()
+    if integrity != "ok" or foreign_keys:
+        raise RuntimeError(f"Post-repair database validation failed: integrity={integrity}, foreign_keys={foreign_keys}")
+    print(f"Repaired Daily Digest with Analysis IDs: {[item.id for item in latest_analyses]}")
+    print("Email and Synthesis Report regeneration require separate human confirmation.")
+    return 0
+
+
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
-    target = datetime.now(tz).date() if not args.date else date.fromisoformat(args.date)
+    target = resolve_target_date(args.date, tz)
     dates = selected_dates(target, args.lookback_days)
     send_empty = args.send_email or os.getenv("SEND_EMPTY_EMAIL", "false").lower() == "true"
     transcribe_audio = os.getenv("TRANSCRIBE_AUDIO", "true").lower() == "true"
@@ -1818,6 +2305,8 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         )
         state = load_json(STATE_PATH, default={"processed": {}})
         processed = state.setdefault("processed", {})
+        failed_episodes = state.setdefault("failed_episodes", {})
+        state_changed = False
 
         print(f"Target dates: {', '.join(sorted(d.isoformat() for d in dates))}")
         episodes: list[Episode] = []
@@ -1853,13 +2342,96 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             run_logger.log("rss", "source fetched", source=source_name, episodes=len(source_episodes))
 
         episodes.sort(key=lambda item: item.pub_dt)
-        pending = [episode for episode in episodes if args.force or episode.key not in processed]
+        if args.dry_run:
+            print("\n--- DRY RUN RSS CHECK ---\n")
+            print(f"Checked sources: {len(checked_sources)}")
+            print(f"Matching episodes: {len(episodes)}")
+            if episodes:
+                for episode in episodes:
+                    print(f"- {episode.source_name}: {episode.title} ({episode.pub_dt.isoformat()})")
+            else:
+                print("No matching episodes for target date range.")
+            if no_new_sources:
+                print("\nSources with no matching episodes:")
+                for source_name in no_new_sources:
+                    print(f"- {source_name}")
+            if processing_errors:
+                print("\nRSS errors:")
+                for error in processing_errors:
+                    print(f"- {error.format()}")
+            if args.send_email:
+                print("\n--send-email ignored during dry-run RSS check.")
+            run_logger.log(
+                "finish",
+                "dry run rss check completed",
+                checked_sources=len(checked_sources),
+                matching_episodes=len(episodes),
+                failure_count=len(processing_errors),
+            )
+            print(f"\nRun log written to {run_logger.path}")
+            return 1 if processing_errors else 0
 
+        selection_time = datetime.now(tz)
+        pending: list[Episode] = []
+        pending_keys: set[str] = set()
+        retry_keys: set[str] = set()
+        for episode in episodes:
+            if not args.force and episode.key in processed:
+                continue
+            failure = failed_episodes.get(episode.key)
+            if failure and not args.force and not retry_is_eligible(failure, selection_time):
+                continue
+            pending.append(episode)
+            pending_keys.add(episode.key)
+            if failure:
+                retry_keys.add(episode.key)
+
+        successful_store = EpisodeAnalysisStore(ANALYSIS_DB_PATH) if ANALYSIS_DB_PATH.exists() else None
+        for episode_key, failure in list(failed_episodes.items()):
+            if episode_key in processed:
+                del failed_episodes[episode_key]
+                state_changed = True
+                continue
+            if successful_store and successful_store.has_successful_episode_analysis(episode_key):
+                del failed_episodes[episode_key]
+                state_changed = True
+                if episode_key in pending_keys:
+                    pending = [episode for episode in pending if episode.key != episode_key]
+                    pending_keys.discard(episode_key)
+                    retry_keys.discard(episode_key)
+                continue
+            if episode_key in pending_keys:
+                continue
+            if not args.force and not retry_is_eligible(failure, selection_time):
+                continue
+            try:
+                retry_episode = episode_from_retry_record(failure)
+            except Exception as exc:
+                failure["status"] = "manual_confirmation"
+                failure["next_retry_at"] = None
+                failure["last_error"] = f"Invalid retry record: {sanitize_error(exc)}"
+                state_changed = True
+                continue
+            pending.append(retry_episode)
+            pending_keys.add(episode_key)
+            retry_keys.add(episode_key)
+
+        pending.sort(key=lambda item: item.pub_dt)
+
+        existing_digest = (
+            successful_store.get_daily_digest(target.isoformat()) if successful_store else None
+        )
         print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
         run_logger.log("selection", "episodes selected", found=len(episodes), pending=len(pending))
-        if not pending and not send_empty and not processing_errors:
-            print("No pending episodes. Skipping output.")
-            run_logger.log("finish", "no pending episodes; output skipped")
+        if not pending and not processing_errors and (not send_empty or existing_digest is not None):
+            if state_changed and not args.dry_run:
+                save_json(STATE_PATH, state)
+            print("No pending episodes or the daily digest already exists. Skipping output.")
+            run_logger.log(
+                "finish",
+                "no pending episodes; output skipped",
+                existing_digest=existing_digest is not None,
+            )
             return 0
 
         if pending:
@@ -1870,6 +2442,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         episode_summaries: list[tuple[Episode, str]] = []
         pending_state_records: list[tuple[str, dict]] = []
         pending_analysis_records: list[PendingEpisodeAnalysis] = []
+        successful_retry_keys: set[str] = set()
 
         for episode in pending:
             print(f"Processing {episode.source_name}: {episode.title}")
@@ -1913,21 +2486,37 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                             },
                         )
                     )
+                    if episode.key in retry_keys:
+                        successful_retry_keys.add(episode.key)
                 run_logger.log("episode", "processing completed", source=episode.source_name, episode=episode.title)
             except Exception as exc:  # Keep the digest running even if one episode fails.
+                stage = exc.stage if isinstance(exc, EpisodeProcessingFailure) else "episode"
+                reason = sanitize_error(exc)
                 error = ProcessingError(
                     source=episode.source_name,
                     episode=episode.title,
-                    stage="episode",
-                    reason=sanitize_error(exc),
+                    stage=stage,
+                    reason=reason,
                 )
                 processing_errors.append(error)
+                if not args.dry_run:
+                    failure = record_episode_failure(
+                        failed_episodes,
+                        episode=episode,
+                        stage=stage,
+                        error=reason,
+                        failed_at=datetime.now(tz),
+                    )
+                    state_changed = True
                 run_logger.log(
-                    "episode",
+                    stage,
                     "processing failed",
                     source=episode.source_name,
                     episode=episode.title,
-                    error=error.reason,
+                    attempts=failure["attempts"] if not args.dry_run else None,
+                    retry_status=failure["status"] if not args.dry_run else None,
+                    next_retry_at=failure["next_retry_at"] if not args.dry_run else None,
+                    error=reason,
                 )
                 print(f"ERROR: {error.format()}", file=sys.stderr)
 
@@ -1998,7 +2587,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     )
                 )
                 episode_analysis_ids.append(analysis_id)
+                if record.episode.key in successful_retry_keys and record.episode.key in failed_episodes:
+                    del failed_episodes[record.episode.key]
+                    state_changed = True
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
+
+        if state_changed and not args.dry_run:
+            save_json(STATE_PATH, state)
 
         subject = build_daily_digest_subject(config, target)
         if not args.dry_run:
@@ -2106,6 +2701,8 @@ def main() -> int:
         result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
         print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
         return 0
+    if args.repair_digest_date:
+        return run_repair_digest_command(args, config, tz)
     if args.generate_synthesis:
         return run_synthesis_command(args, tz)
     if args.latest_only:

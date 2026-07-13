@@ -103,6 +103,37 @@ def test_episode_analysis_store_lists_period_records_with_generation_cutoff(tmp_
     assert [row.analysis_text for row in rows] == ["included"]
 
 
+def test_episode_analysis_store_excludes_non_transcript_and_failed_transcript_records(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    created_at = datetime.fromisoformat("2026-06-18T07:50:00+08:00")
+    records = [
+        ("guid-good", "good transcript", "transcript", None),
+        ("guid-fallback", "RSS fallback", "description_fallback", "whisper failed"),
+        ("guid-transcript-error", "partial transcript", "transcript", "chunk failed"),
+    ]
+    for guid, text, summary_source, transcription_error in records:
+        episode = sample_episode()
+        episode.guid = guid
+        store.save_episode_analysis(
+            EpisodeAnalysisRecord(
+                episode=episode,
+                analysis_text=text,
+                analysis_created_at=created_at,
+                summary_source=summary_source,
+                digest_date="2026-06-18",
+                transcription_error=transcription_error,
+            )
+        )
+
+    rows = store.list_episode_analyses(
+        period_start=datetime.fromisoformat("2026-06-18T00:00:00+08:00"),
+        period_end=datetime.fromisoformat("2026-06-21T23:59:59+08:00"),
+        generated_at=datetime.fromisoformat("2026-06-22T08:00:00+08:00"),
+    )
+
+    assert [row.analysis_text for row in rows] == ["good transcript"]
+
+
 def test_episode_analysis_store_round_trips_kol_radar_metadata(tmp_path):
     store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
     metadata = {

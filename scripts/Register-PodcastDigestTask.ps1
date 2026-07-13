@@ -2,7 +2,7 @@ param(
     [string]$TaskName = "Podcast Finance Digest Daily Radar",
     [string]$SynthesisTaskName = "Podcast Finance Digest Synthesis Reports",
     [string]$PythonPath = "",
-    [string]$DailyTime = "07:00",
+    [string]$DailyTime = "00:00",
     [string]$SynthesisTime = "08:00",
     [ValidateSet("All", "Daily", "Synthesis")]
     [string]$Mode = "All"
@@ -28,7 +28,7 @@ $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun
 if ($Mode -in @("All", "Daily")) {
     $DailyAction = New-ScheduledTaskAction `
         -Execute $PythonPath `
-        -Argument "`"$ScriptPath`" --send-email" `
+        -Argument "`"$ScriptPath`" --date yesterday --send-email" `
         -WorkingDirectory $Root
     $DailyTrigger = New-ScheduledTaskTrigger -Daily -At $DailyTime
     Register-ScheduledTask `
@@ -36,7 +36,7 @@ if ($Mode -in @("All", "Daily")) {
         -Action $DailyAction `
         -Trigger $DailyTrigger `
         -Settings $Settings `
-        -Description "Daily KOL Consensus Radar email delivery" `
+        -Description "Daily KOL Consensus Radar email delivery for the previous local day" `
         -Force
     Write-Host "Registered daily radar task '$TaskName' at $DailyTime."
 }

@@ -713,7 +713,7 @@ def format_episode_analyses(analyses: list[StoredEpisodeAnalysis]) -> str:
                     f"Podcast Source: {analysis.podcast_source}",
                     f"Episode: {analysis.episode_title}",
                     f"Episode Link: {analysis.episode_link or '原始連結未提供'}",
-                    f"Analysis Created At: {analysis.analysis_created_at.isoformat()}",
+                    f"Analysis Created At: {analysis.analysis_created_at.strftime('%Y/%m/%d %H:%M:%S')}",
                     "",
                     "Structured KOL Radar Signals:",
                     signal_lines,
