@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
+from database_backend import (
+    ConnectionFactory,
+    DatabaseSettings,
+    build_connection_factory,
+    check_analysis_schema,
+    open_connection,
+)
 from podcast_models import Episode
 
 
@@ -137,11 +144,49 @@ class MentionRecord:
 
 
 class EpisodeAnalysisStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        settings: DatabaseSettings | None = None,
+        connection_factory: ConnectionFactory | None = None,
+    ) -> None:
         self.path = path
+        self.settings = settings or DatabaseSettings(
+            backend="sqlite",
+            sqlite_path=path,
+        )
+        self._connection_factory = connection_factory or build_connection_factory(self.settings)
+        self._initialized = False
+
+    @classmethod
+    def from_environment(
+        cls,
+        path: Path,
+        *,
+        environ: dict[str, str] | None = None,
+        turso_connect=None,
+    ) -> EpisodeAnalysisStore:
+        settings = DatabaseSettings.from_environment(path, environ)
+        return cls(
+            path,
+            settings=settings,
+            connection_factory=build_connection_factory(
+                settings,
+                turso_connect=turso_connect,
+            ),
+        )
+
+    @property
+    def backend(self) -> str:
+        return self.settings.backend
+
+    def check_schema(self) -> set[str]:
+        return check_analysis_schema(self._connection_factory)
 
     def initialize(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self._initialized:
+            return
         with self._connect() as connection:
             connection.executescript(
                 """
@@ -278,6 +323,7 @@ class EpisodeAnalysisStore:
                 );
                 """
             )
+        self._initialized = True
 
     def save_episode_analysis(self, record: EpisodeAnalysisRecord) -> int:
         self.initialize()
@@ -372,7 +418,7 @@ class EpisodeAnalysisStore:
         period_end: datetime,
         generated_at: datetime,
     ) -> list[StoredEpisodeAnalysis]:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -436,7 +482,7 @@ class EpisodeAnalysisStore:
         ]
 
     def has_successful_episode_analysis(self, episode_key: str) -> bool:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -454,7 +500,7 @@ class EpisodeAnalysisStore:
     def get_latest_successful_episode_analysis(
         self, episode_key: str
     ) -> StoredEpisodeAnalysis | None:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -482,7 +528,7 @@ class EpisodeAnalysisStore:
         )
 
     def get_episode(self, episode_key: str) -> Episode | None:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -502,7 +548,7 @@ class EpisodeAnalysisStore:
         )
 
     def list_episode_keys_for_digest_date(self, digest_date: str) -> list[str]:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -515,6 +561,33 @@ class EpisodeAnalysisStore:
                 (digest_date,),
             ).fetchall()
         return [str(row[0]) for row in rows]
+
+    def list_latest_episode_analysis_ids_for_digest_date(self, digest_date: str) -> list[int]:
+        self._prepare_read()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT ea.id
+                FROM episode_analyses ea
+                WHERE ea.digest_date = ?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM episode_analyses newer
+                      WHERE newer.episode_key = ea.episode_key
+                        AND newer.digest_date = ea.digest_date
+                        AND (
+                            newer.analysis_created_at > ea.analysis_created_at
+                            OR (
+                                newer.analysis_created_at = ea.analysis_created_at
+                                AND newer.id > ea.id
+                            )
+                        )
+                  )
+                ORDER BY ea.analysis_created_at, ea.id
+                """,
+                (digest_date,),
+            ).fetchall()
+        return [int(row[0]) for row in rows]
 
     def save_daily_digest(self, record: DailyDigestRecord) -> int:
         self.initialize()
@@ -605,7 +678,7 @@ class EpisodeAnalysisStore:
             )
 
     def get_daily_digest(self, digest_date: str) -> StoredDailyDigest | None:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -648,7 +721,13 @@ class EpisodeAnalysisStore:
             emailed_at=datetime.fromisoformat(row[12]) if row[12] else None,
         )
 
-    def save_synthesis_report(self, record: SynthesisReportRecord) -> int:
+    def save_synthesis_report(
+        self,
+        record: SynthesisReportRecord,
+        *,
+        topics: list[MentionRecord] | None = None,
+        companies: list[MentionRecord] | None = None,
+    ) -> int:
         self.initialize()
         now = datetime.now(record.generated_at.tzinfo).isoformat()
         with self._connect() as connection:
@@ -683,10 +762,19 @@ class EpisodeAnalysisStore:
                     now,
                 ),
             )
-            return int(cursor.lastrowid)
+            report_id = int(cursor.lastrowid)
+            if topics is not None or companies is not None:
+                self._replace_mentions(
+                    connection,
+                    report_id=report_id,
+                    topics=topics or [],
+                    companies=companies or [],
+                    now=now,
+                )
+            return report_id
 
     def list_synthesis_reports(self) -> list[StoredSynthesisReport]:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -732,77 +820,16 @@ class EpisodeAnalysisStore:
         self.initialize()
         now = datetime.now().isoformat()
         with self._connect() as connection:
-            connection.execute("DELETE FROM source_references WHERE report_id = ?", (report_id,))
-            connection.execute("DELETE FROM topic_mentions WHERE report_id = ?", (report_id,))
-            connection.execute("DELETE FROM company_mentions WHERE report_id = ?", (report_id,))
-
-            for topic in topics:
-                cursor = connection.execute(
-                    """
-                    INSERT INTO topic_mentions (
-                        report_id, canonical_topic, display_name, source_count,
-                        episode_count, importance_rank, summary, metadata_json,
-                        created_at, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        report_id,
-                        topic.canonical_name,
-                        topic.display_name,
-                        topic.source_count,
-                        topic.episode_count,
-                        topic.importance_rank,
-                        topic.summary,
-                        "{}",
-                        now,
-                        now,
-                    ),
-                )
-                self._save_source_references(
-                    connection,
-                    report_id=report_id,
-                    mention_type="topic",
-                    mention_id=int(cursor.lastrowid),
-                    references=topic.source_references,
-                    now=now,
-                )
-
-            for company in companies:
-                cursor = connection.execute(
-                    """
-                    INSERT INTO company_mentions (
-                        report_id, canonical_company, display_name, aliases_json,
-                        source_count, episode_count, importance_rank, summary,
-                        metadata_json, created_at, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        report_id,
-                        company.canonical_name,
-                        company.display_name,
-                        json.dumps(company.aliases, ensure_ascii=False),
-                        company.source_count,
-                        company.episode_count,
-                        company.importance_rank,
-                        company.summary,
-                        "{}",
-                        now,
-                        now,
-                    ),
-                )
-                self._save_source_references(
-                    connection,
-                    report_id=report_id,
-                    mention_type="company",
-                    mention_id=int(cursor.lastrowid),
-                    references=company.source_references,
-                    now=now,
-                )
+            self._replace_mentions(
+                connection,
+                report_id=report_id,
+                topics=topics,
+                companies=companies,
+                now=now,
+            )
 
     def list_mentions(self, *, report_id: int) -> dict[str, list[MentionRecord]]:
-        self.initialize()
+        self._prepare_read()
         with self._connect() as connection:
             topic_rows = connection.execute(
                 """
@@ -881,7 +908,7 @@ class EpisodeAnalysisStore:
 
     def _save_source_references(
         self,
-        connection: sqlite3.Connection,
+        connection: Any,
         *,
         report_id: int,
         mention_type: str,
@@ -913,7 +940,90 @@ class EpisodeAnalysisStore:
                 ),
             )
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path)
-        connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+    def _replace_mentions(
+        self,
+        connection: Any,
+        *,
+        report_id: int,
+        topics: list[MentionRecord],
+        companies: list[MentionRecord],
+        now: str,
+    ) -> None:
+        connection.execute("DELETE FROM source_references WHERE report_id = ?", (report_id,))
+        connection.execute("DELETE FROM topic_mentions WHERE report_id = ?", (report_id,))
+        connection.execute("DELETE FROM company_mentions WHERE report_id = ?", (report_id,))
+
+        for topic in topics:
+            cursor = connection.execute(
+                """
+                INSERT INTO topic_mentions (
+                    report_id, canonical_topic, display_name, source_count,
+                    episode_count, importance_rank, summary, metadata_json,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report_id,
+                    topic.canonical_name,
+                    topic.display_name,
+                    topic.source_count,
+                    topic.episode_count,
+                    topic.importance_rank,
+                    topic.summary,
+                    "{}",
+                    now,
+                    now,
+                ),
+            )
+            self._save_source_references(
+                connection,
+                report_id=report_id,
+                mention_type="topic",
+                mention_id=int(cursor.lastrowid),
+                references=topic.source_references,
+                now=now,
+            )
+
+        for company in companies:
+            cursor = connection.execute(
+                """
+                INSERT INTO company_mentions (
+                    report_id, canonical_company, display_name, aliases_json,
+                    source_count, episode_count, importance_rank, summary,
+                    metadata_json, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report_id,
+                    company.canonical_name,
+                    company.display_name,
+                    json.dumps(company.aliases, ensure_ascii=False),
+                    company.source_count,
+                    company.episode_count,
+                    company.importance_rank,
+                    company.summary,
+                    "{}",
+                    now,
+                    now,
+                ),
+            )
+            self._save_source_references(
+                connection,
+                report_id=report_id,
+                mention_type="company",
+                mention_id=int(cursor.lastrowid),
+                references=company.source_references,
+                now=now,
+            )
+
+    def connect(self):
+        return self._connect()
+
+    def _prepare_read(self) -> None:
+        if self.backend == "sqlite":
+            self.initialize()
+
+    def _connect(self):
+        return open_connection(self._connection_factory)

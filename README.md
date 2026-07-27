@@ -194,6 +194,27 @@ AUDIO_SAMPLE_RATE=16000
 docs\scheduled-delivery-validation.md
 ```
 
+## Analysis database backend
+
+SQLite remains the default for local development. To use Turso as the analysis
+database, configure:
+
+```dotenv
+DATABASE_BACKEND=turso
+TURSO_DATABASE_URL=libsql://your-database.turso.io
+TURSO_AUTH_TOKEN=your-turso-auth-token
+```
+
+Run the read-only connection and schema check before a Turso workflow:
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --check-database
+```
+
+The Web Viewer and the episode, Daily Digest, and Synthesis workflows all use
+the selected backend. Turso mode does not require a local
+`data/podcast_tracker.db` file.
+
 ## 成本控制
 
 - 已處理過的 `guid` 會記錄在 `data/state.json`，避免重複轉錄。

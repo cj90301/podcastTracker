@@ -1179,7 +1179,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             }
             write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
             run_logger.log("cost", "cost report written", source=episode.source_name, episode=episode.title, path=cost_path)
-            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            store = create_analysis_store()
             analysis_id = store.save_episode_analysis(
                 EpisodeAnalysisRecord(
                     episode=episode,
@@ -1973,6 +1973,22 @@ def create_run_logger(target: date, run_kind: str = "run") -> RunLogger:
     return RunLogger(LOG_DIR / f"{target.isoformat()}-{safe_kind}-{timestamp}.log")
 
 
+def create_analysis_store() -> EpisodeAnalysisStore:
+    return EpisodeAnalysisStore.from_environment(ANALYSIS_DB_PATH)
+
+
+def check_database_command() -> int:
+    store = create_analysis_store()
+    missing_tables = store.check_schema()
+    if missing_tables:
+        raise RuntimeError(
+            "Database connection succeeded, but analysis schema is missing tables: "
+            + ", ".join(sorted(missing_tables))
+        )
+    print(f"Database connection and analysis schema check passed ({store.backend}).")
+    return 0
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create a daily finance podcast digest.")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
@@ -1984,6 +2000,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
+    parser.add_argument(
+        "--check-database",
+        action="store_true",
+        help="Read-only check of the selected analysis database and expected schema.",
+    )
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
     parser.add_argument("--compress-audio", type=Path, help="Compress a local audio file for transcription.")
     parser.add_argument("--analyze-audio", type=Path, help="Transcribe and analyze a local audio file.")
@@ -2034,7 +2055,7 @@ def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> Synthe
 
 def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
     period = synthesis_period_from_args(args, tz)
-    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    store = create_analysis_store()
     run_logger = create_run_logger(period.generated_at.date(), f"scheduled-synthesis-{period.report_type}")
     try:
         run_logger.log(
@@ -2055,7 +2076,7 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
                     period_end=period.period_end,
                     generated_at=period.generated_at,
                 )
-                if ANALYSIS_DB_PATH.exists()
+                if store.backend == "turso" or ANALYSIS_DB_PATH.exists()
                 else []
             )
             subject = build_synthesis_email_subject(period)
@@ -2158,7 +2179,12 @@ def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneIn
     if args.send_email:
         raise RuntimeError("Historical repair never sends email. Confirm delivery in a separate command.")
     target = date.fromisoformat(args.repair_digest_date)
-    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    store = create_analysis_store()
+    if store.backend != "sqlite":
+        raise RuntimeError(
+            "Historical repair requires the SQLite backend because it creates and verifies "
+            "a local database backup."
+        )
     episode_keys = store.list_episode_keys_for_digest_date(target.isoformat())
     if not episode_keys:
         raise RuntimeError(f"No Episode Analyses found for digest date {target.isoformat()}.")
@@ -2386,7 +2412,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             if failure:
                 retry_keys.add(episode.key)
 
-        successful_store = EpisodeAnalysisStore(ANALYSIS_DB_PATH) if ANALYSIS_DB_PATH.exists() else None
+        successful_store = create_analysis_store()
         for episode_key, failure in list(failed_episodes.items()):
             if episode_key in processed:
                 del failed_episodes[episode_key]
@@ -2570,7 +2596,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         episode_analysis_ids: list[int] = []
         if pending_analysis_records:
-            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            store = create_analysis_store()
             for record in pending_analysis_records:
                 analysis_id = store.save_episode_analysis(
                     EpisodeAnalysisRecord(
@@ -2592,12 +2618,17 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     state_changed = True
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
+        if not args.dry_run:
+            store = create_analysis_store()
+            episode_analysis_ids = store.list_latest_episode_analysis_ids_for_digest_date(
+                target.isoformat()
+            )
+
         if state_changed and not args.dry_run:
             save_json(STATE_PATH, state)
 
         subject = build_daily_digest_subject(config, target)
         if not args.dry_run:
-            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             store.save_daily_digest(
                 DailyDigestRecord(
                     digest_date=target.isoformat(),
@@ -2641,7 +2672,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 send_email(config, subject, digest)
             except Exception:
                 run_logger.log("email", "daily radar email delivery failed")
-                EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+                create_analysis_store().update_daily_digest_email_status(
                     digest_date=target.isoformat(),
                     email_status="failed",
                 )
@@ -2655,7 +2686,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 processed[episode_key] = state_record
             if pending_state_records:
                 save_json(STATE_PATH, state)
-            EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+            create_analysis_store().update_daily_digest_email_status(
                 digest_date=target.isoformat(),
                 email_status="delivered",
                 emailed_at=emailed_at_dt,
@@ -2678,6 +2709,9 @@ def main() -> int:
             raise RuntimeError("python-dotenv is not installed. Run: python -m pip install -r requirements.txt")
     args = parse_args()
 
+    if args.check_database:
+        return check_database_command()
+
     if args.check_ffmpeg:
         return print_ffmpeg_status()
 
@@ -2698,7 +2732,7 @@ def main() -> int:
     validate_config(config)
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
     if args.backfill_analyses:
-        result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
+        result = backfill_episode_analyses(DATA_DIR, create_analysis_store(), tz)
         print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
         return 0
     if args.repair_digest_date:

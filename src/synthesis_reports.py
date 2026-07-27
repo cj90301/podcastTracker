@@ -143,7 +143,18 @@ def generate_scheduled_synthesis_report(
     topic_heat_consensus = format_topic_heat_consensus_section(analyses)
     website_markdown = insert_section_after_title(website_markdown, topic_heat_consensus)
 
-    result = save_report_result(
+    signal_payload = build_signal_mentions_payload(analyses)
+    if payload is None:
+        payload = signal_payload
+    else:
+        payload = merge_mentions_payloads(signal_payload, payload)
+    topics: list[MentionRecord] = []
+    companies: list[MentionRecord] = []
+    if payload is not None:
+        mentions = build_common_mentions(payload, analysis_lookup=analysis_lookup(analyses))
+        topics = [to_store_mention(mention) for mention in mentions.topics]
+        companies = [to_store_mention(mention) for mention in mentions.companies]
+    return save_report_result(
         store=store,
         period=period,
         output_path=output_path,
@@ -156,20 +167,9 @@ def generate_scheduled_synthesis_report(
         prompt_version="scheduled_synthesis_report_prompt",
         model=model,
         cost_metadata=cost_tracker.summary() if cost_tracker else {},
+        topics=topics,
+        companies=companies,
     )
-    signal_payload = build_signal_mentions_payload(analyses)
-    if payload is None:
-        payload = signal_payload
-    else:
-        payload = merge_mentions_payloads(signal_payload, payload)
-    if payload is not None:
-        mentions = build_common_mentions(payload, analysis_lookup=analysis_lookup(analyses))
-        store.save_mentions(
-            report_id=result.report_id,
-            topics=[to_store_mention(mention) for mention in mentions.topics],
-            companies=[to_store_mention(mention) for mention in mentions.companies],
-        )
-    return result
 
 
 def format_topic_heat_consensus_section(analyses: list[StoredEpisodeAnalysis]) -> str:
@@ -668,6 +668,8 @@ def save_report_result(
     model: str | None = None,
     cost_metadata: dict | None = None,
     error_summary: str | None = None,
+    topics: list[MentionRecord] | None = None,
+    companies: list[MentionRecord] | None = None,
 ) -> SynthesisGenerationResult:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(website_markdown, encoding="utf-8")
@@ -689,7 +691,9 @@ def save_report_result(
             cost_metadata=cost_metadata or {},
             error_summary=error_summary,
             output_path=output_path,
-        )
+        ),
+        topics=topics,
+        companies=companies,
     )
     return SynthesisGenerationResult(
         report_id=report_id,
