@@ -1041,6 +1041,109 @@ def test_daily_flow_persists_episode_analysis_to_sqlite(isolated_paths, fake_ope
     assert len(digest_item_rows) == 1
 
 
+def test_daily_flow_uses_analysis_store_instead_of_processed_state_for_deduplication(
+    isolated_paths, fake_openai, monkeypatch
+):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    pd.save_json(
+        pd.STATE_PATH,
+        {
+            "processed": {
+                episode.key: {
+                    "source": episode.source_name,
+                    "title": episode.title,
+                    "guid": episode.guid,
+                    "processed_at": "2026-06-17T09:00:00+08:00",
+                }
+            }
+        },
+    )
+    transcribed = []
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(
+        pd,
+        "transcribe_episode",
+        lambda client, ep, max_mb, cost_tracker=None, run_logger=None: (
+            transcribed.append(ep.key) or "transcript"
+        ),
+    )
+    monkeypatch.setattr(
+        pd,
+        "summarize_episode",
+        lambda client, ep, transcript, cost_tracker=None: "fresh analysis",
+    )
+    monkeypatch.setattr(
+        pd,
+        "build_daily_digest",
+        lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest",
+    )
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert transcribed == [episode.key]
+    store = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH)
+    assert store.get_latest_successful_episode_analysis(episode.key).analysis_text == "fresh analysis"
+
+
+def test_daily_flow_reuses_stored_analysis_in_digest_without_reprocessing(
+    isolated_paths, fake_openai, monkeypatch
+):
+    existing = sample_episode("Good Feed", "Existing Episode", "guid-existing", "2026-06-17")
+    new = sample_episode("Good Feed", "New Episode", "guid-new", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    store = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH)
+    existing_id = store.save_episode_analysis(
+        pd.EpisodeAnalysisRecord(
+            episode=existing,
+            analysis_text="stored analysis",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+    transcribed = []
+    captured_summaries = []
+
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [existing, new])
+    monkeypatch.setattr(
+        pd,
+        "transcribe_episode",
+        lambda client, ep, max_mb, cost_tracker=None, run_logger=None: (
+            transcribed.append(ep.key) or "new transcript"
+        ),
+    )
+    monkeypatch.setattr(
+        pd,
+        "summarize_episode",
+        lambda client, ep, transcript, cost_tracker=None: "new analysis",
+    )
+
+    def build_digest(client, target, episode_summaries, cost_tracker=None, **kwargs):
+        captured_summaries.extend(
+            (episode.key, summary) for episode, summary in episode_summaries
+        )
+        return "# Digest"
+
+    monkeypatch.setattr(pd, "build_daily_digest", build_digest)
+
+    result = pd.run_daily_digest(sample_args(), config, ZoneInfo("Asia/Taipei"))
+
+    assert result == 0
+    assert transcribed == [new.key]
+    assert captured_summaries == [
+        (existing.key, "stored analysis"),
+        (new.key, "new analysis"),
+    ]
+    digest = store.get_daily_digest("2026-06-17")
+    assert digest.episode_analysis_ids[0] == existing_id
+    assert len(digest.episode_analysis_ids) == 2
+
+
 def test_run_without_send_email_does_not_write_state(isolated_paths, fake_openai, monkeypatch):
     episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
     config = sample_config()
@@ -1807,6 +1910,44 @@ def test_exhausted_retry_stays_visible_and_is_not_selected_again(
     assert exhausted["attempts"] == 3
     assert exhausted["status"] == "manual_confirmation"
     assert exhausted["next_retry_at"] is None
+
+
+def test_latest_only_skips_episode_with_successful_stored_analysis(
+    isolated_paths, monkeypatch
+):
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    store = pd.EpisodeAnalysisStore(pd.ANALYSIS_DB_PATH)
+    analysis_id = store.save_episode_analysis(
+        pd.EpisodeAnalysisRecord(
+            episode=episode,
+            analysis_text="stored analysis",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+    monkeypatch.setattr(pd, "latest_episode", lambda source, tz: episode)
+    monkeypatch.setattr(
+        pd,
+        "create_openai_client",
+        lambda: (_ for _ in ()).throw(AssertionError("must not call OpenAI")),
+    )
+    monkeypatch.setattr(
+        pd,
+        "download_audio",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not download")),
+    )
+
+    result = pd.process_single_episode_command(
+        sample_args(source_name="Good Feed"),
+        config,
+        ZoneInfo("Asia/Taipei"),
+    )
+
+    assert result == 0
+    assert store.get_latest_successful_episode_analysis(episode.key).id == analysis_id
 
 
 def test_latest_only_single_episode_writes_expected_artifacts(isolated_paths, fake_openai, monkeypatch):

@@ -1109,6 +1109,24 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             if not episode.audio_url:
                 raise RuntimeError(f"Latest episode has no audio URL: {episode.title}")
 
+            store = create_analysis_store()
+            if not args.force:
+                existing_analysis = store.get_latest_successful_episode_analysis(episode.key)
+                if existing_analysis is not None:
+                    print(
+                        f"Episode analysis already exists in {store.backend} "
+                        f"with id {existing_analysis.id}; skipping."
+                    )
+                    run_logger.log(
+                        "finish",
+                        "single episode analysis already exists; skipped",
+                        source=episode.source_name,
+                        episode=episode.title,
+                        analysis_id=existing_analysis.id,
+                        backend=store.backend,
+                    )
+                    return 0
+
             client = create_openai_client()
             max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
             bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
@@ -1179,7 +1197,6 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             }
             write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
             run_logger.log("cost", "cost report written", source=episode.source_name, episode=episode.title, path=cost_path)
-            store = create_analysis_store()
             analysis_id = store.save_episode_analysis(
                 EpisodeAnalysisRecord(
                     episode=episode,
@@ -1209,7 +1226,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             print(f"Transcript written to {transcript_path}")
             print(f"Analysis written to {analysis_path}")
             print(f"Cost report written to {cost_path}")
-            print(f"Episode analysis saved to SQLite with id {analysis_id}")
+            print(f"Episode analysis saved to {store.backend} with id {analysis_id}")
             print(f"Run log written to {run_logger.path}")
             print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
             run_logger.log("finish", "single episode run completed", cost=summary["total_estimated_usd"])
@@ -2398,12 +2415,19 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 1 if processing_errors else 0
 
         selection_time = datetime.now(tz)
+        successful_store = create_analysis_store()
         pending: list[Episode] = []
         pending_keys: set[str] = set()
         retry_keys: set[str] = set()
+        stored_episode_summaries: list[tuple[Episode, str]] = []
         for episode in episodes:
-            if not args.force and episode.key in processed:
-                continue
+            if not args.force:
+                existing_analysis = successful_store.get_latest_successful_episode_analysis(
+                    episode.key
+                )
+                if existing_analysis is not None:
+                    stored_episode_summaries.append((episode, existing_analysis.analysis_text))
+                    continue
             failure = failed_episodes.get(episode.key)
             if failure and not args.force and not retry_is_eligible(failure, selection_time):
                 continue
@@ -2412,13 +2436,8 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             if failure:
                 retry_keys.add(episode.key)
 
-        successful_store = create_analysis_store()
         for episode_key, failure in list(failed_episodes.items()):
-            if episode_key in processed:
-                del failed_episodes[episode_key]
-                state_changed = True
-                continue
-            if successful_store and successful_store.has_successful_episode_analysis(episode_key):
+            if successful_store.has_successful_episode_analysis(episode_key):
                 del failed_episodes[episode_key]
                 state_changed = True
                 if episode_key in pending_keys:
@@ -2449,7 +2468,14 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         )
         print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
         run_logger.log("selection", "episodes selected", found=len(episodes), pending=len(pending))
-        if not pending and not processing_errors and (not send_empty or existing_digest is not None):
+        if (
+            not pending
+            and not processing_errors
+            and (
+                existing_digest is not None
+                or (not stored_episode_summaries and not send_empty)
+            )
+        ):
             if state_changed and not args.dry_run:
                 save_json(STATE_PATH, state)
             print("No pending episodes or the daily digest already exists. Skipping output.")
@@ -2460,12 +2486,12 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             )
             return 0
 
-        if pending:
+        if pending or stored_episode_summaries:
             client = create_openai_client()
         else:
             client = None
         cost_tracker = CostTracker()
-        episode_summaries: list[tuple[Episode, str]] = []
+        episode_summaries = list(stored_episode_summaries)
         pending_state_records: list[tuple[str, dict]] = []
         pending_analysis_records: list[PendingEpisodeAnalysis] = []
         successful_retry_keys: set[str] = set()
@@ -2620,9 +2646,11 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         if not args.dry_run:
             store = create_analysis_store()
-            episode_analysis_ids = store.list_latest_episode_analysis_ids_for_digest_date(
-                target.isoformat()
-            )
+            episode_analysis_ids = []
+            for episode, _summary in episode_summaries:
+                analysis = store.get_latest_successful_episode_analysis(episode.key)
+                if analysis is not None and analysis.id not in episode_analysis_ids:
+                    episode_analysis_ids.append(analysis.id)
 
         if state_changed and not args.dry_run:
             save_json(STATE_PATH, state)
