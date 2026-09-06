@@ -4,7 +4,7 @@
 
 ## Project Structure & Module Organization
 
-This repository is a Python podcast digest tool. Source code lives in `src/`, with `podcast_digest.py` as the main CLI entry point. Supporting modules include RSS parsing, storage, text helpers, and data models. Configuration lives in `config/sources.json`; local secrets belong in `.env`, using `.env.example` as the template. Runtime outputs are written under `data/`, including audio, transcripts, digests, costs, and state. Windows helper scripts live in `scripts/`. Installed agent skills are under `.agents/skills/`.
+This repository is a Python podcast digest tool. Source code lives in `src/`, with `podcast_digest.py` as the main CLI entry point. Supporting modules include RSS parsing, text helpers, data models, backend-neutral analysis storage (`analysis_store.py`, `database_backend.py`), artifact backfill, signal extraction, synthesis reports, and the FastAPI viewer (`web_app.py`, `web_queries.py`, `web_rendering.py`, templates/static assets). Automated tests live in `tests/`. Configuration lives in `config/sources.json`; local secrets belong in `.env`, using `.env.example` as the template. Runtime outputs are written under `data/`, including audio, transcripts, digests, costs, and state. Windows helper scripts live in `scripts/`. Installed agent skills are under `.agents/skills/`.
 
 ## Build, Test, and Development Commands
 
@@ -21,7 +21,7 @@ Run the daily digest locally:
 .\.venv\Scripts\python.exe .\src\podcast_digest.py
 ```
 
-Preview without updating processed state:
+Check RSS and list matching episodes without analysis or delivery (writes a run log):
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --dry-run
@@ -45,7 +45,27 @@ Use Python 3.11+ style with 4-space indentation, type hints where they clarify d
 
 ## Testing Guidelines
 
-There is no formal test suite yet. When adding tests, place them in `tests/` and use `pytest` naming: `test_*.py` files and `test_*` functions. Prioritize tests for RSS parsing, `data/state.json` deduplication, `--dry-run` behavior, cost JSON schema, config validation, and email mocking. Until tests exist, run CLI smoke checks such as `--help`, `--check-ffmpeg`, and `--dry-run`.
+Use the pytest suite in `tests/`, with `test_*.py` files and `test_*` functions. Cover RSS/config validation, successful-analysis database deduplication, delivery metadata and retry queue behavior, dry-run boundaries, cost schema, mocked email, backfill, synthesis periods, and viewer queries.
+
+Run local tests with SQLite explicitly selected so CLI tests loading `.env` do not accidentally select production Turso. Restore the previous process setting afterward:
+
+```powershell
+$previousDatabaseBackend = $env:DATABASE_BACKEND
+try {
+    $env:DATABASE_BACKEND = 'sqlite'
+    .\.venv\Scripts\python.exe -m pytest -q
+} finally {
+    if ($null -eq $previousDatabaseBackend) {
+        Remove-Item Env:DATABASE_BACKEND -ErrorAction SilentlyContinue
+    } else {
+        $env:DATABASE_BACKEND = $previousDatabaseBackend
+    }
+}
+```
+
+Turso unit tests use mocked connectors; passing this suite does not validate production connectivity. Keep live database checks separate from ordinary tests. CLI `--help` and `--check-ffmpeg` are additional smoke checks; daily `--dry-run` accesses RSS and writes a run log.
+
+Analysis-store success determines episode deduplication. `state.json` retains `processed` delivery metadata and `failed_episodes` retry records; retry updates can occur before SMTP, while successful delivery metadata is written only after SMTP succeeds.
 
 ## Commit & Pull Request Guidelines
 

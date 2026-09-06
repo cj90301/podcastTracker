@@ -17,7 +17,7 @@ A configured RSS feed that supplies podcast episodes for processing.
 _Avoid_: Source, feed
 
 **Daily Digest**:
-A daily delivery artifact that assembles episode analyses and run status for that day. It is not a cross-episode synthesis.
+A daily delivery artifact that assembles independent episode analyses, a lightweight KOL Consensus Radar, and run status for the target day. Assembly does not make a second cross-episode model call; periodic synthesis belongs to Synthesis Reports. The default daily schedule runs at 00:00 for the previous local day.
 _Avoid_: Daily synthesis, daily report
 
 **Synthesis Report**:
@@ -67,3 +67,33 @@ _Avoid_: Cited
 **Evidence-Backed**:
 Supported by a snippet or short excerpt from the episode analysis, in addition to a source reference.
 _Avoid_: Traceable
+
+**Analysis Store**:
+The backend-neutral database boundary for episodes, successful analyses, daily digests, synthesis reports, mentions, and source references. SQLite is the default local development backend; Turso is the intended production backend under ADR 0003. File artifacts are exports and recovery inputs. Selecting Turso does not require a local SQLite file.
+_Avoid_: State file, artifact directory
+
+**KOL Radar Signal**:
+Structured information extracted from one Episode Analysis and stored in `metadata_json.kol_radar_signals`: topics, companies, industries, macro keywords, and topic stance. Signals support daily radar and topic/company/source browsing. Report-level mention records link synthesis items to supporting analyses; they are not the entire per-episode signal set.
+_Avoid_: Consensus, report mention (when referring to a single episode's raw signal)
+
+**Successful Analysis / Episode Deduplication**:
+An existing successful transcript-based Episode Analysis in the selected Analysis Store determines whether an episode needs analysis again. Daily runs can reuse stored analysis text; latest-only runs can skip the episode. Force mode requests reprocessing and can incur new costs. Analysis success does not imply email delivery.
+_Avoid_: Delivered episode, processed state (as the analysis deduplication authority)
+
+**Delivery Status**:
+Whether a delivery artifact was requested for email, is pending, failed, or was delivered. A Daily Digest uses `not_requested`, `pending_email`, `failed`, and `delivered`; only SMTP success permits `delivered`. Synthesis generation status (`completed`, `empty`, `failed`) is separate from its email metadata. A saved report is not proof of receipt.
+_Avoid_: Analysis success, report completion
+
+**Episode Retry Queue**:
+Persistent `state.json.failed_episodes` records for failed episodes, with attempt counts, backoff and manual-confirmation status. Eligible failures can be retried across dates; a successful stored analysis removes the corresponding retry record. Queue changes can be saved before email delivery.
+_Avoid_: Delivery retry queue
+
+**Processed Delivery Record**:
+A `state.json.processed` entry with summary source, digest date and successful delivery metadata, written for newly analysed episodes after SMTP succeeds. This is separate from the Analysis Store's deduplication decision and is not a complete ledger of every reused analysis delivery.
+_Avoid_: Analysis database
+
+## Current Operational Boundary
+
+Daily RSS dry-run writes a run log but neither analyses nor delivers. Synthesis dry-run reads the selected store without generating a report or sending email; Turso reads still require connectivity.
+
+The current daily existing-digest shortcut can skip an undelivered digest when no episodes are pending and no processing errors exist. Deduplication is implemented; resend recovery must be verified independently. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for current evidence and [ADR 0003](docs/adr/0003-turso-production-analysis-store.md) for the database decision.

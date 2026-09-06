@@ -2,6 +2,36 @@
 
 This checklist validates the local Windows delivery flow for the Daily KOL Consensus Radar and the Monday/Thursday Topic Heat and Consensus Report.
 
+## Current Validation Status
+
+As of 2026-09-06, registration scripts and delivery workflows are implemented, but production Turso connectivity and seven consecutive days of delivery have not been verified. A local query for task names containing Podcast returned no entries; custom task names require a separate check.
+
+SQLite tests passed (116 tests, one deprecation warning). Tests using the current Turso environment encountered Windows platform certificate PermissionDenied errors; this is not a successful production connection check.
+
+## Preflight Checks
+
+Confirm the intended database backend before delivery. The CLI loads the repository `.env`; existing process environment variables take precedence. Keep credentials out of screenshots and validation records.
+
+The read-only database connection/schema check is:
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --check-database
+```
+
+This checks the selected backend; it does not initialize or migrate a missing schema. Turso production access must be validated separately from mocked/local tests.
+
+Inspect the default task names and their latest results without running them:
+
+```powershell
+$podcastTaskNames = @('Podcast Finance Digest Daily Radar', 'Podcast Finance Digest Synthesis Reports')
+foreach ($podcastTaskName in $podcastTaskNames) {
+    Get-ScheduledTask -TaskName $podcastTaskName -ErrorAction Continue | Select-Object TaskName, State
+    Get-ScheduledTaskInfo -TaskName $podcastTaskName -ErrorAction Continue | Select-Object LastRunTime, LastTaskResult, NextRunTime
+}
+```
+
+Use the actual names if registration used custom names. Verify the action's Python path, arguments, working directory and triggers against the registration script. A successful scheduler exit code alone does not prove email delivery; inspect logs and the Daily Digest email status as well.
+
 ## Dry-Run Commands
 
 Daily radar RSS dry-run:
@@ -15,7 +45,7 @@ Expected behavior:
 - Fetches each configured podcast RSS feed.
 - Prints matching episodes for the target date range.
 - Does not download audio, transcribe, call OpenAI, call SMTP, or update `data/state.json`.
-- Does not write Daily Digest delivery state to SQLite.
+- Does not write to the selected analysis database or the retry queue.
 - Writes only the run log artifact for inspection.
 
 Scheduled synthesis dry-run:
@@ -30,7 +60,7 @@ Expected behavior:
 - Prints report type, period, generated timestamp, input analysis count, whether a recipient is configured, and email subject preview.
 - Does not call OpenAI.
 - Does not call SMTP.
-- Does not write a synthesis report to SQLite.
+- Does not write a synthesis report to the selected analysis database. Reads existing analyses; Turso mode requires a live connection even during this dry-run.
 - Writes only a run log under `data/logs/`.
 
 For off-day testing, pass an explicit Monday or Thursday timestamp:
@@ -114,7 +144,7 @@ Important statuses to check:
 
 Record one line per calendar day for seven consecutive days.
 
-| Date | Daily email received | Daily status | Monday report | Thursday report | State updated only after delivery | Log checked | Notes |
+| Date | Daily email received | Daily status | Monday report | Thursday report | Delivery metadata correct | Log checked | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Day 1 |  | normal / empty / partial failure | n/a / received | n/a / received |  |  |  |
 | Day 2 |  | normal / empty / partial failure | n/a / received | n/a / received |  |  |  |
@@ -130,6 +160,16 @@ Stage 3 is complete only if all of these are true:
 - Monday report is received on Monday.
 - Thursday report is received on Thursday.
 - Partial source or episode failures appear in email and logs without blocking successful items.
-- `data/state.json` is updated only after successful daily email delivery.
+- Daily Digest is marked `delivered` only after SMTP succeeds; SMTP failure is recorded as `failed`.
+- `processed` entries for newly analysed episodes receive successful delivery metadata only after SMTP succeeds. `failed_episodes` retry records may be written or cleared before SMTP; those writes are not evidence of delivery.
+- Successful analyses are stored before email delivery and prevent repeated transcription; verify database deduplication separately from email receipt.
 - Logs clearly identify the run type and status.
 - No API keys, SMTP passwords, tokens, `.env` contents, or credentials are copied into logs, docs, issue comments, or emails.
+
+## Existing Digest and Delivery Recovery Limitation
+
+The current daily flow skips output when there are no pending episodes, no processing errors, and a Daily Digest already exists for the date. It does not check whether that digest's email status is `failed`, `pending_email`, `not_requested`, or `delivered` before skipping.
+
+Consequently, rerunning after SMTP failure, or adding `--send-email` after a non-email run, does not guarantee delivery. Record such a case as an unresolved recovery issue; do not mark the reliability gate complete based on deduplication alone. `--force` reprocesses episodes and can incur model costs; it is not a resend-only command.
+
+`--send-email` enables empty-day output, subject to the existing-digest skip condition. `SEND_EMPTY_EMAIL=true` also enables empty-day output but does not itself authorize SMTP delivery. Keep the seven-day table blank until actual observations are available.

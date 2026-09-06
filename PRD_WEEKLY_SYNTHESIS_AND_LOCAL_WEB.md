@@ -1,6 +1,12 @@
 # PRD: Weekly Synthesis Reports and Local Web Viewer
 
-Issue label: `ready-for-agent`
+Historical target issue label: `ready-for-agent`; current GitHub status was not queried.
+
+## Revision Status — 2026-09-06
+
+原始需求保留為驗收目標。資料庫決策已由 [ADR 0003](docs/adr/0003-turso-production-analysis-store.md) 更新：SQLite 供本機開發，Turso 為正式 Analysis Store 的架構方向；介面維持本機唯讀，不代表公開部署。
+
+主要生成／保存／查詢流程已有實作與本機測試。正式 Turso 連線、7 天交付、獨立 Email 精簡版與進階網站功能不能視為已完成。以下驗收清單區分程式證據與待辦；即時進度見 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
 
 ## Problem Statement
 
@@ -17,13 +23,13 @@ Issue label: `ready-for-agent`
 - 綜整報告列出共同題材、共同公司，以及每個項目由哪些節目與集數提到。
 - 綜整報告可做輕量觀點整合，但每段結論必須可追溯到來源 episode。
 - 建立本機網站，讓使用者可查看綜整報告、逐集分析、公司與題材來源。
-- 第一版使用本機資料庫與本機網站；之後保留對外部署路徑。
+- 使用所選 Analysis Store 與本機網站；Turso 後端不等同公開網站部署。
 
 ## Non-Goals
 
 - 不取代每日 digest。
 - 不在每日 email 產生階段做跨集二次整合。
-- 第一版不做公開網站、登入、雲端資料庫或部署 pipeline。
+- 不做公開網站、登入或部署 pipeline；原「不做雲端資料庫」限制已由 ADR 0003 取代。
 - 第一版網站不提供編輯功能；公司 alias 先用設定檔人工維護。
 - 第一版不要求每日逐集分析額外呼叫模型來抽 topic/company。
 
@@ -34,31 +40,33 @@ Issue label: `ready-for-agent`
 建議資料流：
 
 1. 每日流程逐集產生分析文字。
-2. 程式將 episode metadata、分析全文、artifact paths、summary source、prompt/model metadata 與分析產生時間寫入 SQLite。
-3. 週一/週四綜整從 SQLite 讀取指定期間內的 episode analyses。
+2. 程式將 episode metadata、分析全文、artifact paths、summary source、prompt/model metadata 與分析產生時間寫入所選 Analysis Store。
+3. 週一/週四綜整從所選 Analysis Store 讀取指定期間內的 episode analyses。
 4. 綜整模型一次處理該期間分析結果，抽出共同題材、共同公司、觀點差異與可追蹤問題。
-5. 綜整結果寫回 SQLite，並保留 Markdown/TXT artifact 供人工閱讀與除錯。
+5. 綜整結果寫回所選 Analysis Store，並保留 Markdown/TXT artifact 供人工閱讀與除錯。
 
-Backfill / 回填是從既有 TXT/Markdown/JSON artifacts 重建或補齊 SQLite 的資料。回填不是重新分析，不應呼叫 OpenAI API。回填不得改變既有的 Analysis Created At；若 artifact 缺少時間資訊，才可使用檔案時間推測，並需標記 metadata quality 為 inferred 或等效欄位。
+Backfill / 回填是從既有 TXT/Markdown/JSON artifacts 重建或補齊所選 Analysis Store 的資料。回填不是重新分析，不應呼叫 OpenAI API。回填不得改變既有的 Analysis Created At；若 artifact 缺少時間資訊，才可使用檔案時間推測，並需標記 metadata quality 為 inferred 或等效欄位。
 
 ## Database Decision
 
-第一版使用本機 SQLite：
+原始版本採本機 SQLite；現行由 `DATABASE_BACKEND` 選擇 SQLite（預設、本機開發）或 Turso（正式架構方向）。SQLite 路徑：
 
 ```text
 data/podcast_tracker.db
 ```
 
-保留既有 TXT/Markdown/JSON artifact 作為可讀備份與除錯材料。SQLite 負責網站查詢、報告期間查詢、來源追溯與未來部署遷移。
+保留既有 TXT/Markdown/JSON artifact 作為可讀備份與除錯材料。所選 Analysis Store 負責網站查詢、報告期間查詢與來源追溯。Turso 模式不需本機 DB 檔案；產生報告與 mentions／source references 以交易保存。
 
-建議資料表：
+目前主要資料表與後續 schema 需求（欄位描述為產品需求，不代表均為獨立欄位）：
 
 - `episodes`: 節目、集數標題、guid、發布時間、原始連結、音檔 URL、source name。
 - `episode_analyses`: 分析全文、分析產生時間、summary source、prompt version、model、artifact paths、cost path。
 - `synthesis_reports`: 報告類型、報告狀態、期間起訖、產生時間、網站完整版 Markdown、email 精簡版 Markdown、email subject、input analysis IDs、prompt version、model、cost metadata、email delivery metadata。
 - `topic_mentions`: canonical topic、顯示名稱、來源 report、來源 episode analysis、evidence snippet。
 - `company_mentions`: canonical company、顯示名稱、來源 report、來源 episode analysis、evidence snippet。
-- `company_aliases`: canonical company 與 alias，可由設定檔同步。
+- `daily_digests`、`daily_digest_items`: 每日報告與單集分析 linkage。
+- `source_references`: report mentions 對應來源分析。
+- `company_aliases` 是原始規劃，現行 schema 無此表；alias 由設定載入並供 normalization 使用。
 
 ## Report Rules
 
@@ -66,7 +74,7 @@ data/podcast_tracker.db
 - 週四 08:00 報告：本週一 00:00 到週三 23:59。
 - 時區固定 `Asia/Taipei`。
 - 期間篩選以 `episode_analyses.analysis_created_at` 為準。
-- 排程綜整報告只納入報告產生當下已完成並已寫入 SQLite 的 episode analyses；仍在處理中的 episode 不等待。
+- 排程綜整報告只納入報告產生當下已完成並已寫入所選 Analysis Store 的 episode analyses；仍在處理中的 episode 不等待。
 - 若 episode analysis 在排程報告產生後才完成，應進入下一期報告，不回頭修改已寄出的排程報告。
 - 手動重跑可產生 ad-hoc synthesis report，但不覆蓋原排程報告，除非使用者明確指定 regenerate。
 - 若報告期間沒有任何可綜整的 episode analysis，仍應產生 empty scheduled synthesis report 並寄出精簡 email，作為排程有執行的交付訊號。
@@ -91,7 +99,9 @@ data/podcast_tracker.db
 
 週一/週四綜整應寄 email，網站保存完整版本。
 
-Email 是 5 分鐘讀完的精簡版：
+以下為尚待完成／驗收的獨立精簡版需求。目前生成器將同一份 `website_markdown` 同時存為 `email_markdown`，不能視為已實作摘要版本分流。
+
+Email 目標是 5 分鐘讀完的精簡版：
 
 - 本期時間範圍。
 - 共同題材 Top 5。
@@ -114,7 +124,7 @@ Email 是 5 分鐘讀完的精簡版：
 
 ## Company and Topic Normalization
 
-公司需要標準化。第一版使用 alias table，不做複雜 NLP。
+公司 normalization 與 alias 載入已有程式和測試，不做複雜 NLP。下列設定檔是支援的配置位置與範例；目前 repo 尚未提供正式 alias 詞庫，也沒有獨立 company_aliases 資料表。
 
 設定檔：
 
@@ -141,7 +151,7 @@ config/company_aliases.json
 
 ## Local Website
 
-第一版使用 Python FastAPI + Jinja/HTMX + SQLite。
+目前使用 Python FastAPI + Jinja 與所選 Analysis Store；網站介面唯讀。
 
 建議啟動方式：
 
@@ -149,19 +159,22 @@ config/company_aliases.json
 .\.venv\Scripts\python.exe -m src.web_app
 ```
 
-第一版頁面：
+目前頁面（完整操作與 `.env` 載入方式見 [網站文件](docs/local-web-viewer.md)）：
 
 - `/`: 最新綜整報告。
 - `/reports`: 歷史綜整報告列表。
 - `/reports/{report_id}`: 綜整報告完整內容與來源。
-- `/episodes`: 逐集分析列表。
-- `/episodes/{episode_id}`: 單集分析全文與 metadata。
+- `/analyses`: 逐集分析列表。
+- `/episodes/{analysis_id}`: 單集分析全文與 metadata。
 - `/companies`: 公司列表與提及次數。
-- `/companies/{company}`: 公司被哪些報告與 episode 提到。
+- `/companies/{name}`: 公司被哪些報告與 episode 提到。
 - `/topics`: 題材列表與提及次數。
-- `/topics/{topic}`: 題材被哪些報告與 episode 提到。
+- `/topics/{name}`: 題材被哪些報告與 episode 提到。
+- `/daily-digests`、`/daily-digests/{digest_id}`: 每日摘要與分析連結。
+- `/sources`、`/sources/{name}`: 節目與分析／signals。
+- `/transcription-history`: 轉錄歷史資訊。
 
-第一版網站只讀。alias 修正先透過 `config/company_aliases.json`，第二版再考慮管理頁。第一版可顯示未標準化公司候選，但不提供網站內編輯。
+第一版網站只讀。alias 修正先透過 `config/company_aliases.json`，第二版再考慮管理頁。未標準化公司候選清單仍是待驗收需求；不提供網站內編輯。
 
 單集分析頁應提供 summary source、analysis created at、prompt version、model 與 cost path。綜整報告頁應提供 report status、period、generated at、prompt version、model、input analysis count、estimated cost 與 email delivery status。
 
@@ -185,7 +198,7 @@ Email delivery metadata:
 
 A completed or empty report can still have failed email delivery. A failed report can still send a failure notice email.
 
-## Implementation Order
+## Original Implementation Order (主要流程已實作)
 
 1. 新增 SQLite schema，讓每日逐集分析完成後寫入 `episodes` 與 `episode_analyses`。
 2. 新增 backfill/import 指令，把既有 `data/digests/` 與成本 artifact 匯入資料庫。
@@ -193,23 +206,24 @@ A completed or empty report can still have failed email delivery. A failed repor
 4. 新增 synthesis 指令，從資料庫讀取區間內分析結果並產生綜整報告。
 5. 寫入 `synthesis_reports`、`topic_mentions`、`company_mentions`。
 6. 新增本機網站，先讀報告與單集分析。
-7. 新增週一/週四 email 精簡版。
+7. 新增週一/週四 email 精簡版（寄送流程已實作；獨立精簡內容仍待完成）。
 
 ## Acceptance Criteria
 
-- [ ] 每日逐集分析完成後，資料會寫入 SQLite，且保留原本 TXT/JSON artifact。
-- [ ] 可用指令匯入既有分析結果到 SQLite。
-- [ ] 週一報告期間固定為上週四 00:00 到週日 23:59。
-- [ ] 週四報告期間固定為本週一 00:00 到週三 23:59。
-- [ ] 報告期間以分析產生時間為準。
-- [ ] 共同題材與共同公司至少需有 2 個 episode 來源。
-- [ ] 每個共同題材與公司都列出來源節目、集數、分析日期與 episode link。
-- [ ] 綜整報告寫入 SQLite 並輸出可讀 Markdown/TXT。
-- [ ] 週一/週四 email 提供精簡版，網站提供完整可追溯版。
-- [ ] 沒有可綜整資料時仍產生 empty scheduled synthesis report，並可在網站歷史列表查到。
-- [ ] 綜整失敗時仍寫入 failed scheduled synthesis report，寄出 failure notice email，且不產生 topic/company mentions。
-- [ ] 本機網站可查看最新報告、歷史報告、逐集分析、公司與題材頁。
-- [ ] 第一版不需要公開部署或登入。
+勾選表示有本機程式／測試證據，不表示正式 Turso 或 Email 實機驗收通過。
+
+- [x] 每日與 latest-only 分析寫入所選 Analysis Store，保留 artifacts。
+- [x] Daily／single-episode artifact backfill 指令已實作。
+- [x] 週一／四期間與 Analysis Created At 篩選已有測試。
+- [x] 共同題材／公司 2 episode 門檻、source count 與來源參照已有測試。
+- [x] Completed／empty／failed 綜整保存與可讀 artifact 已實作；模型失敗不產生 mentions。
+- [x] 網站主要報告、分析、題材、公司與節目頁已實作；無公開部署或登入要求。
+- [ ] 獨立 Email 精簡版：目前 Email 與網站使用相同內容。
+- [ ] 正式 Turso 連線／schema 與端到端讀寫驗收。
+- [ ] 週一／四實際收信、empty／failure notice 交付與連續 7 天排程紀錄。
+- [ ] 正式公司 alias 詞庫；候選清單、進階搜尋／篩選、趨勢與 metadata 呈現逐項驗收。
+
+程式證據：`tests/test_synthesis_periods.py`、`tests/test_synthesis_reports.py`、`tests/test_mention_extraction.py`、`tests/test_analysis_backfill.py` 與 `tests/test_web_app.py`。詳細驗收操作見 [交付驗收文件](docs/scheduled-delivery-validation.md)。
 
 ## Testing Decisions
 
@@ -221,3 +235,5 @@ A completed or empty report can still have failed email delivery. A failed repor
 - 測試 company alias normalization，例如 `TSMC`、`2330`、`台積電` 合併。
 - 測試本機網站主要頁面可讀取 SQLite 並顯示空狀態。
 - 測試 email 精簡版與網站完整版使用同一份 `synthesis_reports` 來源。
+
+本機測試依 [AGENTS.md](AGENTS.md#testing-guidelines) 選擇 SQLite；Turso connector mock 測試與正式連線驗證分開。Synthesis dry-run 讀取所選資料庫但不生成報告或寄信，Turso 模式仍需可用連線。
