@@ -1,6 +1,6 @@
 # Local Web Viewer
 
-第一版本機網站是唯讀 SQLite viewer，用來查看逐集分析、週一/週四綜整報告、共同公司、共同題材與來源參照。
+本機網站提供唯讀瀏覽介面，可查看每日摘要、逐集分析、週一／四綜整報告、題材、公司、節目與來源參照。資料來自所選 Analysis Store：預設 SQLite，也支援 Turso。
 
 ## 啟動
 
@@ -30,13 +30,20 @@ http://127.0.0.1:8000
 
 ## 資料來源
 
-網站讀取：
+網站依 process environment 的 `DATABASE_BACKEND` 選擇後端：
 
-```text
-data/podcast_tracker.db
+- `sqlite`（預設）：讀取 `data/podcast_tracker.db`；啟動時初始化本機 schema。
+- `turso`：需要 `TURSO_DATABASE_URL` 與 `TURSO_AUTH_TOKEN`；不需要本機 DB 檔案。架構依據見 [ADR 0003](adr/0003-turso-production-analysis-store.md)。
+
+CLI 會載入根目錄 `.env`，網站的直接啟動指令不會。若要讓網站載入 `.env`，可使用以下指令；既有 process environment 仍優先，請確認未殘留測試用的 `DATABASE_BACKEND=sqlite`：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn src.web_app:app --host 127.0.0.1 --port 8000 --env-file .env
 ```
 
-如果資料庫尚未建立，可以先回填既有逐集分析：
+Turso 的連線與 schema 可由 CLI `--check-database` 唯讀檢查，但它不是初始化或資料遷移指令。正式遠端連線需另外驗證；本機 pytest 通過不代表遠端可用。
+
+若要將既有逐集分析 artifacts 回填至所選後端（會寫入資料庫），使用：
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --backfill-analyses
@@ -50,16 +57,19 @@ data/podcast_tracker.db
 
 ## 頁面
 
-- `/`：最新綜整報告。
-- `/reports`：歷史綜整報告列表。
-- `/reports/{report_id}`：綜整報告全文、狀態、期間、metadata、共同公司與共同題材。
-- `/episodes/{analysis_id}`：逐集分析全文與 metadata。
-- `/companies`：共同公司列表。
-- `/companies/{name}`：公司來源參照與支撐集數。
-- `/topics`：共同題材列表。
-- `/topics/{name}`：題材來源參照與支撐集數。
+- `/`：最新綜整、題材／公司摘要與節目入口。
+- `/daily-digests`、`/daily-digests/{digest_id}`：每日摘要列表／全文與單集分析連結。
+- `/analyses`：單集分析列表。
+- `/episodes/{analysis_id}`：分析全文、metadata 與 KOL radar signals。
+- `/transcription-history`：分析紀錄所提供的轉錄歷史資訊。
+- `/reports`、`/reports/{report_id}`：綜整列表／全文、期間、狀態與來源參照。
+- `/companies`、`/companies/{name}`：公司彙總與來源分析。
+- `/topics`、`/topics/{name}`：題材彙總、語氣與來源分析。
+- `/sources`、`/sources/{name}`：節目列表與各節目的分析／signals。
 
 ## 限制
 
 - 第一版只讀，不提供 alias 編輯、刪除、重新產生報告或資料修正功能。
 - 公司 alias 修正仍由程式/設定維護；網站只顯示已保存的 aliases 與來源參照。
+
+- 網站沒有登入或編輯介面，預設僅綁定 `127.0.0.1`。Turso 是遠端資料來源，不代表網站已公開部署。

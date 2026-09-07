@@ -1,5 +1,19 @@
 # Podcast Digest Roadmap
 
+更新日期：2026-09-06。本文件保留產品目標與驗收標準；工作項目列出不代表全部完成。實作證據與正式環境驗收見 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
+
+## 目前優先順序
+
+| 範圍 | 目前狀態與下一步 |
+| --- | --- |
+| Stage 0–1 | 基礎流程、設定與測試已存在；持續維護安裝文件 |
+| Stage 1.8–2 | 分析去重、重試與每日 Email 已實作；未交付 Digest 的補寄恢復仍待處理 |
+| Stage 3 | 排程腳本已實作；確認實機啟用並完成連續 7 天交付驗收 |
+| Stage 3.5 | 主要分析／綜整／網站查詢已實作；Turso 正式連線待驗證，Email 獨立精簡版及進階趨勢瀏覽仍需補齊／驗收 |
+| Stage 4–5 | 後續規劃；不因核心測試通過而視為完成 |
+
+先驗證 Turso 連線與 schema，再處理既有未交付 Daily Digest 的恢復，最後執行排程與 7 天驗收。SQLite 本機測試通過不代表正式連線或持續交付成功。
+
 ## 成功標準
 
 主線成功標準是把專案做成「財經 KOL 共識雷達」：定期取得追蹤 podcast 內容後，讓使用者每天知道各節目重點，也能快速看出多數 KOL 正在形成共識、分歧或升溫的投資題材。
@@ -55,7 +69,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - 多集同日處理時，每集在輸出中有獨立標題、原始連結與摘要內容。
 - 每集分析結果可被程式讀出題材、公司、產業、宏觀關鍵字與題材語氣。
 - 輸出的 TXT 可正常讀取中文。
-- `--dry-run` 不寫 state，並可預覽 digest。
+- Daily `--dry-run` 僅檢查 RSS、列出集數並寫 run log；不寫 state／分析資料庫、不產生 digest。
 - 成本估算可人工抽查欄位合理性。
 
 ## Stage 1.8: Reliability Gate
@@ -69,15 +83,15 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - 部分 RSS 或 episode 失敗時不中斷整批流程。
 - RSS description 僅作為 episode metadata，不得作為 Episode Analysis 的內容來源。
 - 音檔不存在或轉錄失敗時，列入「失敗需人工確認」，不建立 Episode Analysis、不加入 Daily Digest item，也不寫入成功 state。
-- `data/state.json` 記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`；email 未成功寄出時不得寫入 state。
+- 成功 Episode Analysis 寫入所選 Analysis Store，作為去重依據；`data/state.json` 的 `processed` 保存交付 metadata，`failed_episodes` 保存跨日期重試紀錄。分析保存與 retry 更新可先於 SMTP。
 - `--force` 可在取得 transcript 後重新處理先前失敗的 episode。
 
 ### 驗收標準
 
 - 每次執行都有 log file。
 - 單一 source/episode 失敗不影響其他成功項目。
-- `--dry-run --send-email` 只模擬 recipient、subject、body，不連 SMTP、不寫 state。
-- email 成功寄出後才更新 state。
+- Daily `--dry-run --send-email` 忽略寄信旗標，只檢查 RSS；不預覽 Email body、不連 SMTP、不寫 state／分析資料庫。
+- email 成功後才將 Daily Digest 標為 `delivered`，並寫入本次新分析的 `processed` 交付紀錄；retry queue 可提前更新。
 
 ## Stage 2: 每日 Email 交付主線
 
@@ -99,7 +113,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - 每日 email 必定寄出，除非 SMTP 本身失敗。
 - email 開頭可在 5 分鐘內掌握今日 KOL 共識、分歧與值得追蹤題材。
 - 空摘要 email 可供人工確認所有追蹤頻道都已檢查。
-- email 失敗時不更新 `data/state.json`，下次排程可重新處理。
+- SMTP 失敗不得標記成功交付；補寄應重用成功分析。此恢復要求尚未完成：目前無待處理集數、無錯誤且當日 Digest 已存在時會跳過，未區分 email status。
 - email 使用純文字 Markdown，不附 digest、transcript、cost JSON 或音檔。
 
 ## Stage 3: Windows 排程與 7 天驗收
@@ -108,7 +122,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 
 ### 工作項目
 
-- 使用 `scripts/Register-PodcastDigestTask.ps1` 設定 Windows Task Scheduler。
+- 使用 `scripts/Register-PodcastDigestTask.ps1` 設定 Windows Task Scheduler：每日 00:00 以 `--date yesterday --send-email` 處理前一天；週一／四 08:00 執行 scheduled synthesis。
 - 確認排程使用正確 working directory、Python path 與 `.env`。
 - 每天執行結果需有 log 可查。
 
@@ -124,7 +138,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 
 ### 工作項目
 
-- 新增本機 SQLite：`data/podcast_tracker.db`。
+- 使用共用 Analysis Store；SQLite（預設）供本機開發，Turso 是正式分析資料庫的架構方向，依 [ADR 0003](docs/adr/0003-turso-production-analysis-store.md)。
 - 每日逐集分析完成後寫入 `episodes`、`episode_analyses` 與抽取結果資料表，並保留既有 TXT/JSON artifact。
 - 新增 backfill/import 指令，將既有 `data/digests/` 與成本 artifact 匯入資料庫。
 - 週一 08:00 產生上週四 00:00 到週日 23:59 的綜整報告。
@@ -133,12 +147,12 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - 綜整報告列出題材熱度、共識度、語氣分布、共同公司、共同產業、宏觀關鍵字、來源節目、來源集數、分析日期與原始 link。
 - 共同題材與共同公司至少需被 2 個 episode 提到；只被 1 集提到但重要者可放入「單集但值得追蹤」區。
 - 週一/週四 email 提供精簡版，網站保存完整可追溯版。
-- 第一版本機網站使用 FastAPI + Jinja/HTMX + SQLite，先只讀。
-- 公司標準化先用 `config/company_aliases.json`，題材標準化後續再建立 taxonomy。
+- 本機網站使用 FastAPI + Jinja 與所選 Analysis Store，介面唯讀；Turso 模式不依賴本機 DB 檔案。
+- 公司 alias 載入與 normalization 已有程式／測試；`config/company_aliases.json` 尚未隨 repo 提供，正式詞庫待整理。題材 taxonomy 是後續規劃。
 
 ### 驗收標準
 
-- 每日逐集分析完成後可在 SQLite 查到 episode 與 analysis metadata。
+- 每日逐集分析完成後可在所選 Analysis Store 查到 episode 與 analysis metadata。
 - 可用指令匯入既有分析結果。
 - 週一/週四期間計算有測試涵蓋。
 - 綜整報告每個共同題材與公司都可追溯來源 episode。
@@ -191,16 +205,18 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 
 - RSS parsing 測試。
 - config validation 測試。
-- `data/state.json` 去重與 delivery metadata 測試。
+- Analysis Store 成功分析去重、`state.json` delivery metadata 與 retry queue 測試。
 - `--dry-run` 與 `--dry-run --send-email` 不寫 state、不寄信測試。
 - email mock 測試，包含空摘要、部分失敗、SMTP 失敗。
 - 多集摘要測試：確認每集各自呼叫摘要流程，且每日 digest 不做二次模型整合。
-- description fallback 與完全失敗不寫 state 測試。
+- transcript quality gate：即使有 RSS description，轉錄失敗也不得建立成功分析；失敗可寫入 retry queue。
 - cost JSON schema 與警示門檻測試。
 - 逐集結構化抽取測試：題材、公司、產業、宏觀關鍵字與題材語氣。
 - 週一/週四報告期間計算測試，包含跨週與 `Asia/Taipei`。
-- SQLite 初始化、每日分析寫入與 backfill/import 測試。
+- SQLite 初始化、共用 Analysis Store 保存／backfill，以及 mock Turso connector 測試；正式 Turso 連線獨立驗證。
 - company alias normalization 測試，例如 `TSMC`、`2330`、`台積電` 合併。
 - topic normalization 與題材語氣彙總測試。
 - 本機網站主要頁面空狀態與資料顯示測試。
 - 缺少 OpenAI key、SMTP 設定或 ffmpeg 時，錯誤訊息需清楚可行動。
+
+本機測試請依 [AGENTS.md](AGENTS.md#testing-guidelines) 明確選擇 SQLite 並還原環境；驗收紀錄見 [排程交付文件](docs/scheduled-delivery-validation.md)。
