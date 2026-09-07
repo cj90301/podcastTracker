@@ -234,3 +234,31 @@ EPISODE_WARNING_COUNT=5
 ```
 
 清理範圍限原始音檔、壓縮音檔與音檔切段；`data/transcripts/`、`data/digests/`、`data/costs/`、`data/state.json` 不應刪除。
+# 本地 GPU 轉錄（可選）
+
+預設 `TRANSCRIBE_BACKEND=openai`；#78 比較完成前，本地模型暫用完整 decoder 的 `large-v3`。
+Episode Analysis 與 Daily Digest 仍使用 OpenAI，因此正常分析流程仍需要 `OPENAI_API_KEY`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-local-transcribe.txt
+```
+
+在 `.env` 設定 `TRANSCRIBE_BACKEND=local`、`TRANSCRIBE_LOCAL_DEVICE=auto`，再預先下載／載入模型：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --check-transcriber
+```
+
+診斷列出裝置、CUDA 數量、compute type、批次大小、模型快取狀態及載入時間。
+本地診斷不需要 API 呼叫；首次執行會下載約數 GB 模型，請先完成再跑排程。
+Windows 使用 pip 的 CUDA 12 cuBLAS/cuDNN 執行庫，不需完整 CUDA Toolkit；需相容的 NVIDIA 驅動。
+若使用自行解壓的 DLL，可設定 `TRANSCRIBE_CUDA_DLL_DIR`。模型預設放在 repo 的 `tools/models`。
+
+CUDA 預設 `int8_float16`、batch 8；記憶體不足時先降低 batch，或改 `TRANSCRIBE_LOCAL_BATCH_SIZE=0`
+與 `TRANSCRIBE_LOCAL_COMPUTE_TYPE=float16`。CPU 可設 `TRANSCRIBE_LOCAL_DEVICE=cpu`、compute type `int8`。
+OpenCC 預設 `s2tw`，`s2twp` 另轉換台灣用語，`off` 保留原文。
+
+20 分鐘切段、逐段重試及工作排程設定維持原樣。本地 backend 不受上傳尺寸限制，
+也不使用 `OPENAI_TRANSCRIBE_TIMEOUT_SECONDS`；原生推論沒有此網路 timeout。
+`TRANSCRIBE_USD_PER_MINUTE` 只計算 OpenAI 轉錄；本地記錄 0 美元 API 成本，不代表電力／硬體免費。
+本地失敗會沿用失敗清單與重試佇列，絕不自動改呼叫付費轉錄 API（#83）。GPU 實機驗收另見 #82。

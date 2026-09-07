@@ -36,6 +36,7 @@ from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_
 from synthesis_reports import build_email_subject as build_synthesis_email_subject
 from synthesis_reports import extract_mentions_with_model, generate_scheduled_synthesis_report
 from text_utils import normalize_text
+from transcription_backends import build_transcriber, check_transcriber
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "sources.json"
@@ -84,23 +85,32 @@ class CostTracker:
         input_path: Path,
         submitted_paths: list[Path],
         segment_results: list[dict] | None = None,
+        backend: str = "openai",
+        device: str = "remote",
+        compute_type: str | None = None,
+        usd_per_minute: float | None = None,
     ) -> None:
-        usd_per_minute = env_float("TRANSCRIBE_USD_PER_MINUTE", DEFAULT_TRANSCRIBE_USD_PER_MINUTE)
+        if usd_per_minute is None:
+            usd_per_minute = env_float("TRANSCRIBE_USD_PER_MINUTE", DEFAULT_TRANSCRIBE_USD_PER_MINUTE)
         minutes = (audio_seconds or 0) / 60
         self.transcriptions.append(
             {
                 "model": model,
+                "backend": backend,
+                "device": device,
+                "compute_type": compute_type,
                 "audio_seconds": round(audio_seconds, 3) if audio_seconds is not None else None,
                 "audio_minutes": round(minutes, 3) if audio_seconds is not None else None,
                 "usd_per_minute": usd_per_minute,
-                "estimated_usd": round(minutes * usd_per_minute, 6) if audio_seconds is not None else None,
+                "estimated_usd": round(minutes * usd_per_minute, 6) if audio_seconds is not None or usd_per_minute == 0 else None,
                 "input_path": str(input_path),
                 "input_bytes": input_path.stat().st_size if input_path.exists() else None,
-                "submitted_files": segment_results
+                "submitted_files": [dict(item, backend=backend) for item in segment_results]
                 if segment_results is not None
                 else [
                     {
                         "path": str(path),
+                        "backend": backend,
                         "bytes": path.stat().st_size if path.exists() else None,
                     }
                     for path in submitted_paths
@@ -637,7 +647,7 @@ def get_ffmpeg_version(ffmpeg: str) -> str:
     return result.stdout.splitlines()[0] if result.stdout else ffmpeg
 
 
-def split_audio_if_needed(audio_path: Path, max_mb: int, segment_dir: Path | None = None) -> list[Path]:
+def split_audio_if_needed(audio_path: Path, max_mb: int | float, segment_dir: Path | None = None) -> list[Path]:
     max_bytes = max_mb * 1024 * 1024
     segment_seconds = env_int("TRANSCRIBE_SEGMENT_SECONDS", DEFAULT_SEGMENT_SECONDS, minimum=1)
     audio_seconds = get_audio_duration_seconds(audio_path)
@@ -837,6 +847,20 @@ def analyze_audio_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def transcribe_file_command(audio_path: Path) -> int:
+    if not audio_path.is_file():
+        raise RuntimeError(f"Audio file not found: {audio_path}")
+    client = create_openai_client()
+    tracker = CostTracker()
+    transcript = transcribe_audio_file(client, audio_path, int(os.getenv("AUDIO_MAX_MB", "24")), tracker)
+    output = TRANSCRIPT_DIR / f"{audio_path.stem}.txt"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(transcript, encoding="utf-8")
+    save_json(COST_DIR / f"{audio_path.stem}-transcription-cost.json", tracker.summary())
+    print(f"Transcript written to {output}")
+    return 0
+
+
 def transcribe_audio_file(
     client,
     audio_path: Path,
@@ -844,11 +868,14 @@ def transcribe_audio_file(
     cost_tracker: CostTracker | None = None,
     run_logger: RunLogger | None = None,
 ) -> str:
-    model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
-    parts = split_audio_if_needed(audio_path, max_mb=max_mb)
+    transcriber = build_transcriber(client)
+    description = transcriber.describe()
+    model = description["model"]
+    size_limit = float("inf") if description["backend"] == "local" else max_mb
+    parts = split_audio_if_needed(audio_path, max_mb=size_limit)
     audio_seconds = get_audio_duration_seconds(audio_path)
     return transcribe_audio_parts(
-        client,
+        transcriber,
         parts,
         model=model,
         input_path=audio_path,
@@ -859,7 +886,7 @@ def transcribe_audio_file(
 
 
 def transcribe_audio_parts(
-    client,
+    transcriber,
     parts: list[Path],
     *,
     model: str,
@@ -868,6 +895,11 @@ def transcribe_audio_parts(
     cost_tracker: CostTracker | None,
     run_logger: RunLogger | None = None,
 ) -> str:
+    description = transcriber.describe()
+    backend = description["backend"]
+    if run_logger and not getattr(run_logger, "_transcription_backend_ready", False):
+        run_logger.log("transcription", "transcription backend ready", **description)
+        run_logger._transcription_backend_ready = True
     max_retries = env_int("TRANSCRIBE_MAX_RETRIES", DEFAULT_TRANSCRIBE_MAX_RETRIES, minimum=0)
     backoff_seconds = env_float(
         "TRANSCRIBE_RETRY_BACKOFF_SECONDS",
@@ -878,7 +910,7 @@ def transcribe_audio_parts(
     timeout_seconds = env_float(
         "OPENAI_TRANSCRIBE_TIMEOUT_SECONDS",
         str(DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS),
-    )
+    ) if backend == "openai" else DEFAULT_TRANSCRIBE_TIMEOUT_SECONDS
     if timeout_seconds <= 0:
         raise RuntimeError("OPENAI_TRANSCRIBE_TIMEOUT_SECONDS must be greater than zero.")
 
@@ -890,6 +922,7 @@ def transcribe_audio_parts(
             segment_bytes = part.stat().st_size if part.exists() else None
             segment_started = time.monotonic()
             record = {
+                "backend": backend,
                 "path": str(part),
                 "bytes": segment_bytes,
                 "duration_seconds": round(segment_duration, 3) if segment_duration is not None else None,
@@ -907,6 +940,7 @@ def transcribe_audio_parts(
                     run_logger.log(
                         "transcription",
                         "transcription segment started",
+                        backend=backend,
                         segment=index,
                         segments=len(parts),
                         attempt=attempt,
@@ -915,14 +949,7 @@ def transcribe_audio_parts(
                         path=part,
                     )
                 try:
-                    with part.open("rb") as audio_file:
-                        result = client.audio.transcriptions.create(
-                            model=model,
-                            file=audio_file,
-                            language="zh",
-                            response_format="text",
-                            timeout=timeout_seconds,
-                        )
+                    result = transcriber.transcribe_segment(part, timeout_seconds)
                     transcripts.append(str(result).strip())
                     record["status"] = "completed"
                     record["error"] = None
@@ -931,6 +958,7 @@ def transcribe_audio_parts(
                         run_logger.log(
                             "transcription",
                             "transcription segment completed",
+                            backend=backend,
                             segment=index,
                             segments=len(parts),
                             attempts=attempt,
@@ -951,6 +979,7 @@ def transcribe_audio_parts(
                             run_logger.log(
                                 "transcription",
                                 "transcription segment failed",
+                                backend=backend,
                                 segment=index,
                                 segments=len(parts),
                                 attempts=attempt,
@@ -966,6 +995,7 @@ def transcribe_audio_parts(
                         run_logger.log(
                             "transcription",
                             "transcription segment retrying",
+                            backend=backend,
                             segment=index,
                             segments=len(parts),
                             attempt=attempt,
@@ -984,6 +1014,10 @@ def transcribe_audio_parts(
                 input_path=input_path,
                 submitted_paths=parts,
                 segment_results=segment_results,
+                backend=backend,
+                device=description["device"],
+                compute_type=description["compute_type"],
+                usd_per_minute=0.0 if backend == "local" else None,
             )
     return "\n\n".join(part for part in transcripts if part)
 
@@ -998,7 +1032,9 @@ def transcribe_episode(
     if not episode.audio_url:
         return ""
 
-    model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
+    transcriber = build_transcriber(client)
+    description = transcriber.describe()
+    model = description["model"]
     with tempfile.TemporaryDirectory(prefix="podcast_digest_") as temp:
         audio_path = Path(temp) / f"{safe_filename(episode.guid)}.mp3"
         if run_logger:
@@ -1026,11 +1062,11 @@ def transcribe_episode(
                 path=compressed_path,
             )
 
-        parts = split_audio_if_needed(compressed_path, max_mb=max_mb)
+        parts = split_audio_if_needed(compressed_path, max_mb=float("inf") if description["backend"] == "local" else max_mb)
         audio_seconds = episode.duration_seconds or get_audio_duration_seconds(compressed_path)
 
         return transcribe_audio_parts(
-            client,
+            transcriber,
             parts,
             model=model,
             input_path=compressed_path,
@@ -1984,6 +2020,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
+    parser.add_argument("--check-transcriber", action="store_true", help="Inspect transcription backend and preload local model.")
+    parser.add_argument("--transcribe-file", type=Path, help="Transcribe a local audio file without generating analysis.")
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
     parser.add_argument("--compress-audio", type=Path, help="Compress a local audio file for transcription.")
     parser.add_argument("--analyze-audio", type=Path, help="Transcribe and analyze a local audio file.")
@@ -2677,6 +2715,12 @@ def main() -> int:
         if (ROOT / ".env").exists():
             raise RuntimeError("python-dotenv is not installed. Run: python -m pip install -r requirements.txt")
     args = parse_args()
+
+    if args.check_transcriber:
+        return check_transcriber()
+
+    if args.transcribe_file:
+        return transcribe_file_command(args.transcribe_file)
 
     if args.check_ffmpeg:
         return print_ffmpeg_status()

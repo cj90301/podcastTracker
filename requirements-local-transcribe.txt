@@ -1,0 +1,4 @@
+faster-whisper>=1.2
+opencc-python-reimplemented>=0.1.7
+nvidia-cublas-cu12; platform_system != "Darwin"
+nvidia-cudnn-cu12; platform_system != "Darwin"
