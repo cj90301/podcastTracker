@@ -195,6 +195,39 @@ def test_turso_connection_failure_does_not_expose_credentials(tmp_path):
     assert secret not in str(error.value)
 
 
+def test_turso_native_panic_is_converted_without_exposing_credentials(tmp_path):
+    class SimulatedNativePanic(BaseException):
+        pass
+
+    secret = "native-panic-secret"
+    settings = DatabaseSettings.from_environment(
+        tmp_path / "unused.db",
+        {
+            "DATABASE_BACKEND": "turso",
+            "TURSO_DATABASE_URL": "libsql://staging.example.test",
+            "TURSO_AUTH_TOKEN": secret,
+        },
+    )
+
+    def panicking_connector(**_kwargs):
+        raise SimulatedNativePanic(f"native failure with {secret}")
+
+    store = EpisodeAnalysisStore(
+        tmp_path / "unused.db",
+        settings=settings,
+        connection_factory=build_connection_factory(
+            settings,
+            turso_connect=panicking_connector,
+        ),
+    )
+
+    with pytest.raises(DatabaseConnectionError) as error:
+        store.check_schema()
+
+    assert "SimulatedNativePanic" in str(error.value)
+    assert secret not in str(error.value)
+
+
 def test_web_viewer_returns_controlled_error_without_credentials(tmp_path):
     secret = "web-secret-token"
     settings = DatabaseSettings.from_environment(

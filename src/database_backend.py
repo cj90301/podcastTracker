@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 
@@ -35,6 +35,12 @@ class DatabaseConfigurationError(RuntimeError):
 
 class DatabaseConnectionError(RuntimeError):
     pass
+
+
+def raise_database_connection_error(message: str, exc: BaseException) -> NoReturn:
+    if isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit)):
+        raise exc
+    raise DatabaseConnectionError(f"{message} ({type(exc).__name__}).") from None
 
 
 @dataclass(frozen=True)
@@ -135,27 +141,21 @@ class CursorAdapter:
     def fetchone(self):
         try:
             return self._adapt(self._cursor.fetchone())
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database fetch failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database fetch failed", exc)
 
     def fetchall(self) -> list[DatabaseRow]:
         try:
             return [self._adapt(row) for row in self._cursor.fetchall()]
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database fetch failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database fetch failed", exc)
 
     def __iter__(self) -> Iterator[DatabaseRow]:
         try:
             for row in self._cursor:
                 yield self._adapt(row)
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database fetch failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database fetch failed", exc)
 
     def __getattr__(self, name: str):
         return getattr(self._cursor, name)
@@ -168,42 +168,32 @@ class ConnectionAdapter:
     def execute(self, sql: str, parameters: Sequence[Any] = ()) -> CursorAdapter:
         try:
             return CursorAdapter(self._connection.execute(sql, parameters))
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database operation failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database operation failed", exc)
 
     def executescript(self, sql_script: str):
         try:
             return self._connection.executescript(sql_script)
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database schema operation failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database schema operation failed", exc)
 
     def commit(self) -> None:
         try:
             self._connection.commit()
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database commit failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database commit failed", exc)
 
     def rollback(self) -> None:
         try:
             self._connection.rollback()
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database rollback failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database rollback failed", exc)
 
     def close(self) -> None:
         try:
             self._connection.close()
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Database close failed ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Database close failed", exc)
 
     def __enter__(self) -> ConnectionAdapter:
         return self
@@ -253,10 +243,8 @@ def build_connection_factory(
             )
         except DatabaseConfigurationError:
             raise
-        except Exception as exc:
-            raise DatabaseConnectionError(
-                f"Unable to connect to the Turso database ({type(exc).__name__})."
-            ) from None
+        except BaseException as exc:
+            raise_database_connection_error("Unable to connect to the Turso database", exc)
 
     return connect_turso
 
@@ -266,10 +254,8 @@ def open_connection(factory: ConnectionFactory) -> ConnectionAdapter:
         connection = factory()
     except (DatabaseConfigurationError, DatabaseConnectionError):
         raise
-    except Exception as exc:
-        raise DatabaseConnectionError(
-            f"Unable to connect to the selected database ({type(exc).__name__})."
-        ) from None
+    except BaseException as exc:
+        raise_database_connection_error("Unable to connect to the selected database", exc)
     return ConnectionAdapter(connection)
 
 
@@ -285,10 +271,8 @@ def check_analysis_schema(factory: ConnectionFactory) -> set[str]:
             ).fetchall()
     except (DatabaseConfigurationError, DatabaseConnectionError):
         raise
-    except Exception as exc:
-        raise DatabaseConnectionError(
-            f"Database health check failed ({type(exc).__name__})."
-        ) from None
+    except BaseException as exc:
+        raise_database_connection_error("Database health check failed", exc)
 
     available = {str(row[0]) for row in rows}
     return EXPECTED_ANALYSIS_TABLES - available

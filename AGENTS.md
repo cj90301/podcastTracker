@@ -71,7 +71,7 @@ Analysis-store success determines episode deduplication. `state.json` retains `p
 
 Recent commits use short imperative summaries, for example `Add single-episode CLI and cost tracking`. Keep commits focused on one behavior or documentation change. Pull requests should include a short problem summary, implementation notes, validation commands run, and linked issue when available. Include screenshots only for visual/document artifacts; for this CLI project, command output summaries are usually enough.
 
-When creating a PR from this environment, prefer the GitHub REST API with `GITHUB_TOKEN` from `.env` if `gh` or a GitHub PR connector is unavailable. Do not print the token. Read it into a local PowerShell variable, call `https://api.github.com/repos/cj90301/podcastTracker/pulls`, and create a draft PR with `title`, `head`, `base`, `draft = $true`, and a Markdown `body`. Use the remote default branch as `base` when possible.
+To create a PR, use `gh pr create --draft` with `--base` set to the remote repository's default branch, obtained with `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`. Ensure GitHub CLI is installed and authenticated with an account that can access the repository; these commands also work in Windows PowerShell. Do not print the token.
 
 ## Security & Configuration Tips
 
