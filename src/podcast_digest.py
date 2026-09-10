@@ -1145,6 +1145,24 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             if not episode.audio_url:
                 raise RuntimeError(f"Latest episode has no audio URL: {episode.title}")
 
+            store = create_analysis_store()
+            if not args.force:
+                existing_analysis = store.get_latest_successful_episode_analysis(episode.key)
+                if existing_analysis is not None:
+                    print(
+                        f"Episode analysis already exists in {store.backend} "
+                        f"with id {existing_analysis.id}; skipping."
+                    )
+                    run_logger.log(
+                        "finish",
+                        "single episode analysis already exists; skipped",
+                        source=episode.source_name,
+                        episode=episode.title,
+                        analysis_id=existing_analysis.id,
+                        backend=store.backend,
+                    )
+                    return 0
+
             client = create_openai_client()
             max_mb = int(os.getenv("AUDIO_MAX_MB", "24"))
             bitrate = os.getenv("AUDIO_BITRATE", DEFAULT_AUDIO_BITRATE)
@@ -1215,7 +1233,6 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             }
             write_cost_report(cost_path, episode=episode, cost_tracker=cost_tracker, artifacts=artifacts)
             run_logger.log("cost", "cost report written", source=episode.source_name, episode=episode.title, path=cost_path)
-            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             analysis_id = store.save_episode_analysis(
                 EpisodeAnalysisRecord(
                     episode=episode,
@@ -1245,7 +1262,7 @@ def process_single_episode_command(args: argparse.Namespace, config: dict, tz: Z
             print(f"Transcript written to {transcript_path}")
             print(f"Analysis written to {analysis_path}")
             print(f"Cost report written to {cost_path}")
-            print(f"Episode analysis saved to SQLite with id {analysis_id}")
+            print(f"Episode analysis saved to {store.backend} with id {analysis_id}")
             print(f"Run log written to {run_logger.path}")
             print(f"Estimated total cost: ${summary['total_estimated_usd']:.6f}")
             run_logger.log("finish", "single episode run completed", cost=summary["total_estimated_usd"])
@@ -2009,6 +2026,22 @@ def create_run_logger(target: date, run_kind: str = "run") -> RunLogger:
     return RunLogger(LOG_DIR / f"{target.isoformat()}-{safe_kind}-{timestamp}.log")
 
 
+def create_analysis_store() -> EpisodeAnalysisStore:
+    return EpisodeAnalysisStore.from_environment(ANALYSIS_DB_PATH)
+
+
+def check_database_command() -> int:
+    store = create_analysis_store()
+    missing_tables = store.check_schema()
+    if missing_tables:
+        raise RuntimeError(
+            "Database connection succeeded, but analysis schema is missing tables: "
+            + ", ".join(sorted(missing_tables))
+        )
+    print(f"Database connection and analysis schema check passed ({store.backend}).")
+    return 0
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Create a daily finance podcast digest.")
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
@@ -2018,8 +2051,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--latest-only", action="store_true", help="Process the latest episode for --source-name.")
     parser.add_argument("--dry-run", action="store_true", help="Check RSS availability and matching episodes only.")
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
-    parser.add_argument("--force", action="store_true", help="Reprocess episodes even if they are in state.json.")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Reprocess episodes even if a successful Analysis exists in the selected store.",
+    )
     parser.add_argument("--check-ffmpeg", action="store_true", help="Print ffmpeg path/version and exit.")
+    parser.add_argument(
+        "--check-database",
+        action="store_true",
+        help="Read-only check of the selected analysis database and expected schema.",
+    )
     parser.add_argument("--check-transcriber", action="store_true", help="Inspect transcription backend and preload local model.")
     parser.add_argument("--transcribe-file", type=Path, help="Transcribe a local audio file without generating analysis.")
     parser.add_argument("--split-audio", type=Path, help="Split a local audio file into transcription-sized chunks.")
@@ -2072,7 +2114,7 @@ def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> Synthe
 
 def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
     period = synthesis_period_from_args(args, tz)
-    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    store = create_analysis_store()
     run_logger = create_run_logger(period.generated_at.date(), f"scheduled-synthesis-{period.report_type}")
     try:
         run_logger.log(
@@ -2093,7 +2135,7 @@ def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
                     period_end=period.period_end,
                     generated_at=period.generated_at,
                 )
-                if ANALYSIS_DB_PATH.exists()
+                if store.backend == "turso" or ANALYSIS_DB_PATH.exists()
                 else []
             )
             subject = build_synthesis_email_subject(period)
@@ -2196,7 +2238,12 @@ def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneIn
     if args.send_email:
         raise RuntimeError("Historical repair never sends email. Confirm delivery in a separate command.")
     target = date.fromisoformat(args.repair_digest_date)
-    store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+    store = create_analysis_store()
+    if store.backend != "sqlite":
+        raise RuntimeError(
+            "Historical repair requires the SQLite backend because it creates and verifies "
+            "a local database backup."
+        )
     episode_keys = store.list_episode_keys_for_digest_date(target.isoformat())
     if not episode_keys:
         raise RuntimeError(f"No Episode Analyses found for digest date {target.isoformat()}.")
@@ -2410,12 +2457,19 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 1 if processing_errors else 0
 
         selection_time = datetime.now(tz)
+        successful_store = create_analysis_store()
         pending: list[Episode] = []
         pending_keys: set[str] = set()
         retry_keys: set[str] = set()
+        stored_episode_summaries: list[tuple[Episode, str]] = []
         for episode in episodes:
-            if not args.force and episode.key in processed:
-                continue
+            if not args.force:
+                existing_analysis = successful_store.get_latest_successful_episode_analysis(
+                    episode.key
+                )
+                if existing_analysis is not None:
+                    stored_episode_summaries.append((episode, existing_analysis.analysis_text))
+                    continue
             failure = failed_episodes.get(episode.key)
             if failure and not args.force and not retry_is_eligible(failure, selection_time):
                 continue
@@ -2424,13 +2478,8 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             if failure:
                 retry_keys.add(episode.key)
 
-        successful_store = EpisodeAnalysisStore(ANALYSIS_DB_PATH) if ANALYSIS_DB_PATH.exists() else None
         for episode_key, failure in list(failed_episodes.items()):
-            if episode_key in processed:
-                del failed_episodes[episode_key]
-                state_changed = True
-                continue
-            if successful_store and successful_store.has_successful_episode_analysis(episode_key):
+            if successful_store.has_successful_episode_analysis(episode_key):
                 del failed_episodes[episode_key]
                 state_changed = True
                 if episode_key in pending_keys:
@@ -2461,7 +2510,14 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
         )
         print(f"Found {len(episodes)} episode(s), pending {len(pending)}.")
         run_logger.log("selection", "episodes selected", found=len(episodes), pending=len(pending))
-        if not pending and not processing_errors and (not send_empty or existing_digest is not None):
+        if (
+            not pending
+            and not processing_errors
+            and (
+                existing_digest is not None
+                or (not stored_episode_summaries and not send_empty)
+            )
+        ):
             if state_changed and not args.dry_run:
                 save_json(STATE_PATH, state)
             print("No pending episodes or the daily digest already exists. Skipping output.")
@@ -2472,12 +2528,12 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             )
             return 0
 
-        if pending:
+        if pending or stored_episode_summaries:
             client = create_openai_client()
         else:
             client = None
         cost_tracker = CostTracker()
-        episode_summaries: list[tuple[Episode, str]] = []
+        episode_summaries = list(stored_episode_summaries)
         pending_state_records: list[tuple[str, dict]] = []
         pending_analysis_records: list[PendingEpisodeAnalysis] = []
         successful_retry_keys: set[str] = set()
@@ -2608,7 +2664,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
         episode_analysis_ids: list[int] = []
         if pending_analysis_records:
-            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
+            store = create_analysis_store()
             for record in pending_analysis_records:
                 analysis_id = store.save_episode_analysis(
                     EpisodeAnalysisRecord(
@@ -2630,12 +2686,19 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     state_changed = True
             run_logger.log("analysis_store", "episode analyses persisted", count=len(pending_analysis_records))
 
+        if not args.dry_run:
+            store = create_analysis_store()
+            episode_analysis_ids = []
+            for episode, _summary in episode_summaries:
+                analysis = store.get_latest_successful_episode_analysis(episode.key)
+                if analysis is not None and analysis.id not in episode_analysis_ids:
+                    episode_analysis_ids.append(analysis.id)
+
         if state_changed and not args.dry_run:
             save_json(STATE_PATH, state)
 
         subject = build_daily_digest_subject(config, target)
         if not args.dry_run:
-            store = EpisodeAnalysisStore(ANALYSIS_DB_PATH)
             store.save_daily_digest(
                 DailyDigestRecord(
                     digest_date=target.isoformat(),
@@ -2679,7 +2742,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 send_email(config, subject, digest)
             except Exception:
                 run_logger.log("email", "daily radar email delivery failed")
-                EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+                create_analysis_store().update_daily_digest_email_status(
                     digest_date=target.isoformat(),
                     email_status="failed",
                 )
@@ -2693,7 +2756,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 processed[episode_key] = state_record
             if pending_state_records:
                 save_json(STATE_PATH, state)
-            EpisodeAnalysisStore(ANALYSIS_DB_PATH).update_daily_digest_email_status(
+            create_analysis_store().update_daily_digest_email_status(
                 digest_date=target.isoformat(),
                 email_status="delivered",
                 emailed_at=emailed_at_dt,
@@ -2715,6 +2778,9 @@ def main() -> int:
         if (ROOT / ".env").exists():
             raise RuntimeError("python-dotenv is not installed. Run: python -m pip install -r requirements.txt")
     args = parse_args()
+
+    if args.check_database:
+        return check_database_command()
 
     if args.check_transcriber:
         return check_transcriber()
@@ -2742,7 +2808,7 @@ def main() -> int:
     validate_config(config)
     tz = ZoneInfo(config.get("timezone", "Asia/Taipei"))
     if args.backfill_analyses:
-        result = backfill_episode_analyses(DATA_DIR, EpisodeAnalysisStore(ANALYSIS_DB_PATH), tz)
+        result = backfill_episode_analyses(DATA_DIR, create_analysis_store(), tz)
         print(f"Backfilled episode analyses: imported={result.imported}, skipped={result.skipped}")
         return 0
     if args.repair_digest_date:

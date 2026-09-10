@@ -106,10 +106,14 @@ data\costs\
 - 成功摘要區依 episode 分段；每一集單獨執行分析 prompt，輸出各自的摘要內容。
 - 不對多集摘要再做跨集整合，避免不同集數的觀點、公司或題材被混在一起。
 - 內容分為成功摘要、無新集數、失敗需人工確認。
-- 沒有新集數時仍寄出 email，列出所有追蹤頻道。
+- 使用 `--send-email` 時，沒有新集數也可寄出狀態 email，列出追蹤頻道；仍受下述重跑條件影響。
 - 部分 RSS 或 episode 失敗時仍寄出 email，並列出失敗原因供人工確認。
-- email 成功寄出後才更新 `data/state.json`；email 失敗時不更新 state，讓下次排程可重試。
+- email 成功後才記錄成功交付；失敗重試佇列可在寄信前寫入 `data/state.json`。SMTP 失敗會將 Daily Digest 標為 `failed`，但直接重跑不保證補寄，見下述限制。
 - `--dry-run` 只做 RSS 檢查與集數列出；即使加上 `--send-email` 也不會寄信、不會預覽 digest body、不會寫 state。
+
+### 重跑與補寄限制
+
+若沒有待處理集數、沒有處理錯誤，且當日 Daily Digest 已存在，目前程式會跳過輸出，未區分該 digest 的 `not_requested`、`pending_email`、`failed` 或 `delivered` 狀態。因此先產生未寄信的 digest 再加 `--send-email`，或 SMTP 失敗後重跑，都不保證補寄。`--force` 會重新分析並可能增加費用，不是單純補寄指令；交付恢復仍待驗收。
 
 ## ffmpeg 測試
 
@@ -194,11 +198,44 @@ AUDIO_SAMPLE_RATE=16000
 docs\scheduled-delivery-validation.md
 ```
 
+## Analysis database backend
+
+SQLite remains the default for local development. To use Turso as the analysis
+database, configure:
+
+```dotenv
+DATABASE_BACKEND=turso
+TURSO_DATABASE_URL=libsql://your-database.turso.io
+TURSO_AUTH_TOKEN=your-turso-auth-token
+```
+
+Run the read-only connection and schema check before a Turso workflow:
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --check-database
+```
+
+The Web Viewer and the episode, Daily Digest, and Synthesis workflows all use
+the selected backend. Turso mode does not require a local
+`data/podcast_tracker.db` file.
+
+## 本機網站與測試
+
+以預設 SQLite 啟動唯讀網站：
+
+```powershell
+.\.venv\Scripts\python.exe -m src.web_app
+```
+
+開啟 [本機網站](http://127.0.0.1:8000)，可瀏覽每日摘要、單集分析、綜整報告、題材、公司、節目與轉錄歷史。網站直接讀取 process environment，不會自行載入 `.env`；Turso 啟動方式見 [網站操作文件](docs/local-web-viewer.md)。
+
+本機 pytest 請明確設定 `DATABASE_BACKEND=sqlite`，避免 CLI 測試載入 `.env` 後選到正式 Turso。完整指令與設定還原方式見 [測試指南](AGENTS.md#testing-guidelines)。2026-09-06 SQLite 測試結果為 116 passed、1 個棄用警告；正式 Turso 連線與 7 天交付狀態見 [專案進度](PROJECT_STATUS.md)。
+
 ## 成本控制
 
-- 已處理過的 `guid` 會記錄在 `data/state.json`，避免重複轉錄。
+- 每日與 `--latest-only` 依所選 Analysis Store 中成功的 Episode Analysis 去重，避免重複轉錄；每日流程可重用已存分析。`--force` 可要求重新處理。
 - 摘要成本以每集獨立分析為單位；每日 digest 只負責組裝每集摘要與狀態資訊。
-- 規劃中的 state entry 會記錄 `summary_source`、`emailed_at`、`digest_date`、`delivery_status`，讓 state 同時代表「已交付」。
+- `data/state.json` 的 `processed` 保存交付 metadata，`failed_episodes` 保存跨日期重試紀錄。分析成功與 Email 已交付是不同狀態。
 - 音檔、壓縮音檔與切段音檔會先保留；規劃保留 30 天後由手動命令清理。
 - Episode Analysis 必須有成功 transcript；`TRANSCRIBE_AUDIO=false` 不會改用 RSS description 產生內容。
 - 壓縮音檔預設每 20 分鐘切段後轉錄；若片段仍超過大小上限，會再縮短片段。
@@ -208,7 +245,7 @@ docs\scheduled-delivery-validation.md
 - 轉錄行為可調整：`TRANSCRIBE_SEGMENT_SECONDS`、`TRANSCRIBE_MAX_RETRIES`、`TRANSCRIBE_RETRY_BACKOFF_SECONDS`、`OPENAI_TRANSCRIBE_TIMEOUT_SECONDS`。
 - Episode retry 可調整：`EPISODE_RETRY_MAX_ATTEMPTS`、`EPISODE_RETRY_BACKOFF_SECONDS`、`EPISODE_RETRY_MAX_BACKOFF_SECONDS`。
 - 成本估算會寫入 `data/costs/`，實際帳單仍以 OpenAI usage dashboard 為準。
-- 每日 email 規劃顯示預估總成本與每集小計；token、模型、音檔大小等細節保留在 `data/costs/`。
+- 每日 email 顯示預估總成本與每集小計；token、模型、音檔大小等細節保留在 `data/costs/`。
 - 可用 `.env` 調整估算單價：
 
 ```text
