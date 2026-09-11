@@ -1,0 +1,104 @@
+{
+  "issue": 78,
+  "output_dir": "data/evaluations/issue-78",
+  "settings": {
+    "device": "cuda",
+    "compute_type": "int8_float16",
+    "batch_size": 8,
+    "beam_size": 5,
+    "vad_filter": true,
+    "model_dir": "tools/models"
+  },
+  "samples": [
+    {
+      "id": "statementdog-562-nand",
+      "source": "財報狗 - 掌握台股美股時事議題",
+      "title": "562.【台股美股提款機】NAND Flash 產業：供不應求直至 2027 年中，唯報價上漲幅度趨緩",
+      "audio_path": "data/operator_runs/digest-20260907-20260910/episodes/562._nand_flash_2027-8772a914d0/compressed.mp3",
+      "start_seconds": 0,
+      "duration_seconds": 300,
+      "company_checklist": [
+        {"label": "長鑫存儲"},
+        {"label": "蘋果", "accepted": ["蘋果", "Apple"]},
+        {"label": "ASML", "accepted": ["ASML", "艾司摩爾"]},
+        {"label": "三星", "accepted": ["三星", "Samsung"]},
+        {"label": "SK 海力士", "accepted": ["SK海力士", "海力士", "SK Hynix"]},
+        {"label": "美光", "accepted": ["美光", "Micron"]}
+      ],
+      "number_checklist": [
+        {"label": "2028／2029／2030", "accepted": ["28 29甚至30", "2028、2029甚至2030", "2028 2029甚至2030"]},
+        {"label": "2022–2023", "accepted": ["2022到2023", "2022至2023"]},
+        "DDR4",
+        "DDR5",
+        {"label": "LPDDR6", "accepted": ["LPDDR6", "Low Power DDR6"]},
+        {"label": "16 奈米", "accepted": ["16奈米", "十六奈米"]},
+        {"label": "落後三代", "accepted": ["差到三代", "落後三代"]}
+      ]
+    },
+    {
+      "id": "jawaguys-1178-optics-memory",
+      "source": "兆華與股惑仔",
+      "title": "EP1178｜費半被川普喊上來？注意高低位階轉換！大立光被降評怎看？8月營收看記憶體、CCL、設備、被動…誰創高但便宜？ft.題材獵人 林漢偉",
+      "audio_path": "data/operator_runs/digest-20260907-20260910/episodes/ep1178_8_ccl_ft-64eb9e2539/compressed.mp3",
+      "start_seconds": 1050,
+      "duration_seconds": 300,
+      "company_checklist": [
+        "大立光",
+        {"label": "聯發科", "accepted": ["聯發科", "MediaTek"]},
+        {"label": "蘋果", "accepted": ["蘋果", "Apple"]},
+        "先進光",
+        "玉晶光"
+      ],
+      "number_checklist": [
+        {"label": "9 月 10 日", "accepted": ["9月10號", "9月10日", "九月十號"]},
+        {"label": "2000 多元", "accepted": ["2000多塊", "兩千多塊"]},
+        {"label": "9／10 月營收", "accepted": ["9月10月營收", "九月十月營收"]},
+        {"label": "8／9／10 三個月", "accepted": ["八九十這三個月", "8、9、10這三個月", "8 9 10這三個月"]},
+        {"label": "關 5 天", "accepted": ["關五天", "關5天"]},
+        {"label": "2 分鐘分盤", "accepted": ["兩分鐘分盤", "2分鐘分盤"]}
+      ]
+    },
+    {
+      "id": "jenny-20260910-aapl",
+      "source": "美股投資學-財女珍妮",
+      "title": "2026/09/10(四) 美債回購壓不住殖利率，iphone就是要漲價！#AAPL",
+      "audio_path": "data/operator_runs/digest-20260907-20260910/episodes/2026_09_10_iphone_aapl-608b0a6c54/compressed.mp3",
+      "start_seconds": 480,
+      "duration_seconds": 300,
+      "company_checklist": [
+        "Meta",
+        {"label": "Alphabet／Google", "accepted": ["Alphabet", "Google"]},
+        "Fortum",
+        "DeepMind",
+        {"label": "Microsoft", "accepted": ["Microsoft", "微軟"]},
+        {"label": "Micron", "accepted": ["Micron", "美光"]},
+        "AMD",
+        "Intel",
+        "OpenAI"
+      ],
+      "number_checklist": [
+        {"label": "下跌 2.3%", "accepted": ["下跌了2.3%", "下跌2.3%"]},
+        "130億歐元",
+        "151億美元",
+        {"label": "三座資料中心", "accepted": ["三座AI的資料中心", "3座AI的資料中心"]},
+        {"label": "22 年協議", "accepted": ["22年的", "二十二年的"]},
+        {"label": "上漲 2.8%", "accepted": ["漲了2.8%", "上漲2.8%"]},
+        {"label": "上漲約 3%", "accepted": ["漲了3%", "上漲3%", "將近3%"]}
+      ]
+    },
+    {
+      "id": "wilsonrice-96-hybrid-bonding",
+      "source": "股海飯桶WilsonRice",
+      "title": "EP96｜這集可以算兩集? Hybrid bonding前夕 太陽與月亮",
+      "audio_path": "data/operator_runs/digest-20260907-20260910/episodes/wilsonrice-ep96_hybrid_bonding-d1c5c45c26/compressed.mp3",
+      "start_seconds": 900,
+      "duration_seconds": 300,
+      "company_checklist": ["頎邦", "南茂"],
+      "number_checklist": [
+        {"label": "100 台", "accepted": ["100臺", "100台", "一百臺", "一百台"]},
+        {"label": "20 台或 10 台", "accepted": ["20臺或10臺", "20台或10台", "二十臺或十臺", "二十台或十台"]},
+        {"label": "四到六個季度", "accepted": ["四到六個季度", "4到6個季度"]}
+      ]
+    }
+  ]
+}

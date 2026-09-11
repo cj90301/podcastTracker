@@ -31,6 +31,9 @@ def register_cuda_dlls() -> list[str]:
                 _dll_handles[path] = os.add_dll_directory(path)
             if path not in found:
                 found.append(path)
+    if found:
+        current_path = os.environ.get("PATH", "").split(os.pathsep)
+        os.environ["PATH"] = os.pathsep.join(found + [path for path in current_path if path not in found])
     return found
 
 

@@ -6,7 +6,7 @@ This checklist validates the local Windows delivery flow for the Daily KOL Conse
 
 As of 2026-09-11, registration scripts and delivery workflows are implemented. Daily workflows for 2026-09-07 through 2026-09-10 completed on 2026-09-11 with Turso selected, local CUDA transcription, analysis persistence, and email delivery steps recorded in the run logs. These were same-day manual catch-up runs, not scheduled executions, so they do not count toward the seven-day gate.
 
-Both default Windows tasks, `Podcast Finance Digest Daily Radar` and `Podcast Finance Digest Synthesis Reports`, were queried by exact name and were not found. The seven-day validation has therefore not started. SQLite-selected tests passed (133 tests, one deprecation warning). A fresh dedicated Turso `--check-database` was not run during this documentation audit; run it as a preflight before task registration.
+Both default Windows tasks, `Podcast Finance Digest Daily Radar` and `Podcast Finance Digest Synthesis Reports`, were queried by exact name and were not found. The seven-day validation has therefore not started. SQLite-selected tests passed (137 tests, one deprecation warning). A fresh dedicated Turso `--check-database` was not run during this documentation audit; run it as a preflight before task registration.
 
 ## Preflight Checks
 

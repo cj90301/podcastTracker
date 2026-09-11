@@ -2,8 +2,11 @@
 
 Add faster-whisper (CTranslate2) as an optional local transcription backend on the operator's
 Windows NVIDIA machine. Episode Analysis and Daily Digest generation remain on OpenAI.
-OpenAI remains the default transcription backend until the model comparison in issue #78;
-large-v3 is the provisional local model. Company-name accuracy matters more than decoder speed.
+Issue #78 recommends large-v3 as the local model after comparing four recent episodes on the
+operator GPU. Medium is the documented lower-memory alternative. The recommendation remains
+subject to the operator listening audit recorded in the evaluation. OpenAI remains the default
+transcription backend until the operator cutover in issue #84. Company-name accuracy matters
+more than decoder speed.
 
 Both backends retain ordered twenty-minute segments, independent bounded retries, run logs,
 and cost metadata. Local transcription records zero API cost and normalizes text through

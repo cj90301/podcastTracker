@@ -31,13 +31,13 @@
 
 ## 已驗證
 
-2026-09-11，以 `DATABASE_BACKEND=sqlite` 執行完整 pytest：**133 passed, 1 warning**。警告為 Starlette/httpx TestClient 棄用提示。
+2026-09-11，以 `DATABASE_BACKEND=sqlite` 執行完整 pytest：**137 passed, 1 warning**。警告為 Starlette/httpx TestClient 棄用提示。
 
 PR #89 已合併至 `master`（merge commit `b4a4f44`），包含 Turso 後端、依 Analysis Store 成功資料去重，以及將 libsql 原生 panic 轉為不洩漏憑證的可控錯誤。
 
 目前 `.env` 選用 Turso。2026-09-11 的執行紀錄顯示 2026-09-07 至 2026-09-10 四個 Daily Digest 均完成分析保存與 Email 流程，可作為 Turso 端到端操作證據；本次文件盤點未另跑 `--check-database`，因此專用連線／schema 檢查仍應在排程上線前執行。
 
-同批執行以本機 CUDA、`large-v3`、`int8_float16` 完成轉錄，證明本機 GPU 路徑可運作。四天資料是在同一天手動補跑，不是連續四天排程證據；2026-09-07 曾有一次未完成紀錄，後續重試成功。
+同批執行以本機 CUDA、`large-v3`、`int8_float16` 完成轉錄，證明本機 GPU 路徑可運作。#78 的四集模型比較建議 `large-v3` 為預設本機模型，`medium` 為低顯存第二順位。四天資料是在同一天手動補跑，不是連續四天排程證據；2026-09-07 曾有一次未完成紀錄，後續重試成功。
 
 本機測試指令見 [AGENTS.md](AGENTS.md#testing-guidelines)，測試後會還原原有後端環境變數。
 
@@ -45,7 +45,7 @@ PR #89 已合併至 `master`（merge commit `b4a4f44`），包含 Turso 後端�
 
 1. 實作既有未交付 Daily Digest 的補寄流程：重用成功分析，不以 `--force` 重跑轉錄與分析。
 2. 完成 Turso 匯出至本機 SQLite 的備份流程（#75），並執行專用 `--check-database` 驗證連線與 schema。
-3. 完成本機 GPU 實機驗收與預設切換決策（#82、#84）；目前預設仍使用 OpenAI 轉錄。
+3. 補齊 #78 人工聽檢、本機 GPU 實機驗收紀錄並執行預設切換（#82、#84）；#78 評測建議 `large-v3`，目前 backend 預設仍使用 OpenAI 轉錄。
 4. 註冊 Windows 排程。兩個預設工作 `Podcast Finance Digest Daily Radar` 與 `Podcast Finance Digest Synthesis Reports` 目前都不存在。
 5. 依 [交付驗收文件](docs/scheduled-delivery-validation.md) 記錄連續 7 天每日交付與週一／四綜整；目前沒有已完成驗收的證據。
 6. 整理 GitHub issue 狀態：#70–#74 的功能已隨 PR #89 合併但 issue 仍開啟；另依優先順序處理 #88、#42 等後續工作。

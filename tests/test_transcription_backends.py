@@ -124,9 +124,13 @@ def test_windows_dll_registration(monkeypatch, tmp_path):
     handles = []
     monkeypatch.setattr(tb, "_dll_handles", {})
     monkeypatch.setattr(tb.os, "add_dll_directory", lambda path: handles.append(path), raising=False)
-    assert len(tb.register_cuda_dlls()) == 3
+    monkeypatch.setenv("PATH", "existing")
+    found = tb.register_cuda_dlls()
+    assert len(found) == 3
+    assert tb.os.environ["PATH"].split(tb.os.pathsep)[:3] == found
     tb.register_cuda_dlls()
     assert len(handles) == 3
+    assert tb.os.environ["PATH"].split(tb.os.pathsep).count(found[0]) == 1
     monkeypatch.setattr(tb.sys, "platform", "linux")
     assert tb.register_cuda_dlls() == []
 
