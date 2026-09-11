@@ -1,10 +1,10 @@
 # PRD: Daily Podcast Digest Email Delivery
 
-Historical target issue label: `ready-for-agent`; current GitHub status was not queried.
+Historical target issue label: `ready-for-agent`; related GitHub issue status was reviewed on 2026-09-11.
 
-## Revision Status — 2026-09-06
+## Revision Status — 2026-09-11
 
-This PRD retains the original delivery goal and story numbers. The current contract supersedes RSS-description fallback, email-body dry-run preview, and state-file-based analysis deduplication. Core implementation and SQLite tests exist; production connectivity, resend recovery and seven-day scheduled delivery remain unverified. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+This PRD retains the original delivery goal and story numbers. The current contract supersedes RSS-description fallback, email-body dry-run preview, and state-file-based analysis deduplication. Core implementation, SQLite tests, and Turso-backed manual daily runs exist; resend recovery and seven-day scheduled delivery remain unverified. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 | Original requirement | Current contract |
 | --- | --- |
@@ -94,7 +94,7 @@ Tests should verify external behavior through the highest practical seam: CLI ex
 - Cost report seam: verify total and per-episode costs are available for email while detailed fields remain in JSON.
 - Scheduler seam: verify the registered task uses the correct working directory, Python path, and environment.
 
-The pytest suite exists. Use SQLite explicitly for local tests and mocks for external services; see [AGENTS.md](AGENTS.md#testing-guidelines). The 2026-09-06 local result was 116 passed with one deprecation warning, not a live-service validation. Test and resolve the existing-digest resend gap before declaring reliability complete.
+The pytest suite exists. Use SQLite explicitly for local tests and mocks for external services; see [AGENTS.md](AGENTS.md#testing-guidelines). The 2026-09-11 local result was 133 passed with one deprecation warning. Turso-backed manual daily runs provide operational evidence but do not replace resend testing or scheduled-delivery validation. Resolve the existing-digest resend gap before declaring reliability complete.
 
 ## Out of Scope
 
@@ -110,4 +110,4 @@ The pytest suite exists. Use SQLite explicitly for local tests and mocks for ext
 
 The PRD assumes the core user value is delivery assurance: the user must receive one daily email unless SMTP itself fails. A day with no new episodes is still a successful delivery if the email lists checked sources. A day with partial feed or episode failures is still a successful delivery if successful work, empty sources, and failures are clearly separated.
 
-Historical publication note: initial issue publication was blocked by tooling at the time. Current issue publication, labels and closure status have not been rechecked. Scheduled defaults are daily 00:00 for yesterday and Monday/Thursday 08:00 for synthesis; actual seven-day receipt records belong in [delivery validation](docs/scheduled-delivery-validation.md).
+Historical publication note: initial issue publication was blocked by tooling at the time. Related GitHub issues were reviewed on 2026-09-11; issue status is tracked separately from this requirements document. Scheduled defaults are daily 00:00 for yesterday and Monday/Thursday 08:00 for synthesis; actual seven-day receipt records belong in [delivery validation](docs/scheduled-delivery-validation.md).

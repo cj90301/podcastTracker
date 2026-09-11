@@ -1,12 +1,12 @@
 # PRD: Weekly Synthesis Reports and Local Web Viewer
 
-Historical target issue label: `ready-for-agent`; current GitHub status was not queried.
+Historical target issue label: `ready-for-agent`; related GitHub issue status was reviewed on 2026-09-11.
 
-## Revision Status — 2026-09-06
+## Revision Status — 2026-09-11
 
 原始需求保留為驗收目標。資料庫決策已由 [ADR 0003](docs/adr/0003-turso-production-analysis-store.md) 更新：SQLite 供本機開發，Turso 為正式 Analysis Store 的架構方向；介面維持本機唯讀，不代表公開部署。
 
-主要生成／保存／查詢流程已有實作與本機測試。正式 Turso 連線、7 天交付、獨立 Email 精簡版與進階網站功能不能視為已完成。以下驗收清單區分程式證據與待辦；即時進度見 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
+主要生成／保存／查詢流程已有實作與本機測試，Turso-backed 每日流程也已有實際操作證據。專用連線／schema 檢查、7 天排程交付、週一／四實際收信、獨立 Email 精簡版與進階網站功能仍不能視為已完成。以下驗收清單區分程式證據與待辦；即時進度見 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
 
 ## Problem Statement
 
@@ -210,7 +210,7 @@ A completed or empty report can still have failed email delivery. A failed repor
 
 ## Acceptance Criteria
 
-勾選表示有本機程式／測試證據，不表示正式 Turso 或 Email 實機驗收通過。
+勾選表示有程式／測試證據；Turso 每日流程已有操作紀錄，但不表示排程或 Email 持續交付驗收通過。
 
 - [x] 每日與 latest-only 分析寫入所選 Analysis Store，保留 artifacts。
 - [x] Daily／single-episode artifact backfill 指令已實作。
@@ -219,7 +219,7 @@ A completed or empty report can still have failed email delivery. A failed repor
 - [x] Completed／empty／failed 綜整保存與可讀 artifact 已實作；模型失敗不產生 mentions。
 - [x] 網站主要報告、分析、題材、公司與節目頁已實作；無公開部署或登入要求。
 - [ ] 獨立 Email 精簡版：目前 Email 與網站使用相同內容。
-- [ ] 正式 Turso 連線／schema 與端到端讀寫驗收。
+- [ ] Turso 專用連線／schema 檢查與備份驗收；每日端到端讀寫已有操作證據。
 - [ ] 週一／四實際收信、empty／failure notice 交付與連續 7 天排程紀錄。
 - [ ] 正式公司 alias 詞庫；候選清單、進階搜尋／篩選、趨勢與 metadata 呈現逐項驗收。
 

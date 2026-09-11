@@ -229,7 +229,7 @@ the selected backend. Turso mode does not require a local
 
 開啟 [本機網站](http://127.0.0.1:8000)，可瀏覽每日摘要、單集分析、綜整報告、題材、公司、節目與轉錄歷史。網站直接讀取 process environment，不會自行載入 `.env`；Turso 啟動方式見 [網站操作文件](docs/local-web-viewer.md)。
 
-本機 pytest 請明確設定 `DATABASE_BACKEND=sqlite`，避免 CLI 測試載入 `.env` 後選到正式 Turso。完整指令與設定還原方式見 [測試指南](AGENTS.md#testing-guidelines)。2026-09-06 SQLite 測試結果為 116 passed、1 個棄用警告；正式 Turso 連線與 7 天交付狀態見 [專案進度](PROJECT_STATUS.md)。
+本機 pytest 請明確設定 `DATABASE_BACKEND=sqlite`，避免 CLI 測試載入 `.env` 後選到正式 Turso。完整指令與設定還原方式見 [測試指南](AGENTS.md#testing-guidelines)。2026-09-11 SQLite 測試結果為 133 passed、1 個棄用警告；Turso 操作證據與 7 天交付狀態見 [專案進度](PROJECT_STATUS.md)。
 
 ## 成本控制
 
@@ -273,7 +273,7 @@ EPISODE_WARNING_COUNT=5
 清理範圍限原始音檔、壓縮音檔與音檔切段；`data/transcripts/`、`data/digests/`、`data/costs/`、`data/state.json` 不應刪除。
 # 本地 GPU 轉錄（可選）
 
-預設 `TRANSCRIBE_BACKEND=openai`；#78 比較完成前，本地模型暫用完整 decoder 的 `large-v3`。
+預設 `TRANSCRIBE_BACKEND=openai`；本機 CUDA 搭配完整 decoder `large-v3` 已完成實際 Daily Digest 轉錄，正式切換預設前仍需完成 #82／#84 驗收。
 Episode Analysis 與 Daily Digest 仍使用 OpenAI，因此正常分析流程仍需要 `OPENAI_API_KEY`。
 
 ```powershell
@@ -298,4 +298,4 @@ OpenCC 預設 `s2tw`，`s2twp` 另轉換台灣用語，`off` 保留原文。
 20 分鐘切段、逐段重試及工作排程設定維持原樣。本地 backend 不受上傳尺寸限制，
 也不使用 `OPENAI_TRANSCRIBE_TIMEOUT_SECONDS`；原生推論沒有此網路 timeout。
 `TRANSCRIBE_USD_PER_MINUTE` 只計算 OpenAI 轉錄；本地記錄 0 美元 API 成本，不代表電力／硬體免費。
-本地失敗會沿用失敗清單與重試佇列，絕不自動改呼叫付費轉錄 API（#83）。GPU 實機驗收另見 #82。
+本地失敗會沿用失敗清單與重試佇列，絕不自動改呼叫付費轉錄 API（#83）。既有成功紀錄與尚待驗收項目見 [專案進度](PROJECT_STATUS.md)。
