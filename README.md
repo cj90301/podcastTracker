@@ -273,7 +273,7 @@ EPISODE_WARNING_COUNT=5
 清理範圍限原始音檔、壓縮音檔與音檔切段；`data/transcripts/`、`data/digests/`、`data/costs/`、`data/state.json` 不應刪除。
 # 本地 GPU 轉錄（可選）
 
-預設 `TRANSCRIBE_BACKEND=openai`；#78 的四集實測建議本機模型使用完整 decoder `large-v3`，公司名與數字品質優先於速度。顯存不足時第二順位為 `medium`。本機 CUDA 已完成實際 Daily Digest 轉錄，正式切換預設前仍需完成 #82／#84 驗收。
+預設 `TRANSCRIBE_BACKEND=openai`；#78 已決議本機模型使用完整 decoder `large-v3`，公司名與數字品質優先於速度。顯存不足時改用 `medium`。本機 CUDA 已完成實際 Daily Digest 轉錄，正式切換預設前仍需完成 #82／#84 驗收。
 Episode Analysis 與 Daily Digest 仍使用 OpenAI，因此正常分析流程仍需要 `OPENAI_API_KEY`。
 
 ```powershell

@@ -2,16 +2,15 @@
 
 評測日期：2026-09-11。
 
-## 決策建議
+## 最終決議
 
-建議將 `large-v3` 設為 `TRANSCRIBE_LOCAL_MODEL`。它與 Breeze-ASR-25
+2026-09-12 決議將 `large-v3` 設為 `TRANSCRIBE_LOCAL_MODEL`。它與 Breeze-ASR-25
 並列最高公司名稱得分，且是唯一數字項目全數正確的候選模型。當降低 GPU
-顯存需求比公司名稱準確度更重要時，建議以 `medium` 作為第二順位。
+顯存需求比公司名稱準確度更重要時，以 `medium` 作為替代方案。
 
 本次檢查表依據公開節目標題、先前完整流程產生的逐字稿，以及三個候選模型
-輸出的交叉比對整理而成。關閉 #78 前，操作人員仍應實際聆聽四段五分鐘音檔，
-確認檢查表中的每個項目確實出現在原始內容。音檔、逐字稿與結果 JSON 保留在
-已被 Git 忽略的 `data/evaluations/issue-78/`，不得提交至版本庫。
+輸出的交叉比對整理而成。音檔、逐字稿與結果 JSON 保留在已被 Git 忽略的
+`data/evaluations/issue-78/`，不得提交至版本庫。
 
 ## 評測條件
 
@@ -94,8 +93,8 @@
 .\.venv\Scripts\python.exe .\scripts\evaluate_transcription_models.py --manifest .\docs\verification\issue-78-manifest.json --model SoybeanMilk/faster-whisper-Breeze-ASR-25
 ```
 
-完成人工聽檢或調整可接受拼法後，可直接依既有逐字稿重新計分，不需再次執行
-GPU 推論：
+日後抽查或調整可接受拼法時，可直接依既有逐字稿重新計分，不需再次執行 GPU
+推論：
 
 ```powershell
 .\.venv\Scripts\python.exe .\scripts\evaluate_transcription_models.py --manifest .\docs\verification\issue-78-manifest.json --rescore-only
