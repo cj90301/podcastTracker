@@ -1,18 +1,18 @@
 # Podcast Digest Roadmap
 
-更新日期：2026-09-06。本文件保留產品目標與驗收標準；工作項目列出不代表全部完成。實作證據與正式環境驗收見 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
+更新日期：2026-09-11。本文件保留產品目標與驗收標準；工作項目列出不代表全部完成。實作證據與正式環境驗收見 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
 
 ## 目前優先順序
 
 | 範圍 | 目前狀態與下一步 |
 | --- | --- |
 | Stage 0–1 | 基礎流程、設定與測試已存在；持續維護安裝文件 |
-| Stage 1.8–2 | 分析去重、重試與每日 Email 已實作；未交付 Digest 的補寄恢復仍待處理 |
-| Stage 3 | 排程腳本已實作；確認實機啟用並完成連續 7 天交付驗收 |
-| Stage 3.5 | 主要分析／綜整／網站查詢已實作；Turso 正式連線待驗證，Email 獨立精簡版及進階趨勢瀏覽仍需補齊／驗收 |
+| Stage 1.8–2 | 分析去重、重試與每日 Email 已實作；未交付 Digest 的補寄恢復是目前最高優先 |
+| Stage 3 | 排程腳本已實作；兩個預設 Windows 工作尚未註冊，連續 7 天驗收未開始 |
+| Stage 3.5 | Turso 每日流程已有端到端操作證據；備份、專用連線檢查、綜整排程、Email 獨立精簡版及進階趨勢瀏覽仍需補齊／驗收 |
 | Stage 4–5 | 後續規劃；不因核心測試通過而視為完成 |
 
-先驗證 Turso 連線與 schema，再處理既有未交付 Daily Digest 的恢復，最後執行排程與 7 天驗收。SQLite 本機測試通過不代表正式連線或持續交付成功。
+先完成既有未交付 Daily Digest 的補寄恢復，再補上 Turso 至本機 SQLite 備份與專用連線檢查。本機 GPU 路徑已跑通但尚未成為預設；完成這些可靠性工作後再註冊排程並開始 7 天驗收。手動補跑成功不代表持續交付成功。
 
 ## 成功標準
 
@@ -138,7 +138,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 
 ### 工作項目
 
-- 使用共用 Analysis Store；SQLite（預設）供本機開發，Turso 是正式分析資料庫的架構方向，依 [ADR 0003](docs/adr/0003-turso-production-analysis-store.md)。
+- 使用共用 Analysis Store；SQLite（預設）供本機開發，Turso 是正式分析資料庫，依 [ADR 0003](docs/adr/0003-turso-production-analysis-store.md)。Turso 每日分析保存與 Email 流程已有操作證據，備份與綜整排程仍待驗收。
 - 每日逐集分析完成後寫入 `episodes`、`episode_analyses` 與抽取結果資料表，並保留既有 TXT/JSON artifact。
 - 新增 backfill/import 指令，將既有 `data/digests/` 與成本 artifact 匯入資料庫。
 - 週一 08:00 產生上週四 00:00 到週日 23:59 的綜整報告。
@@ -213,7 +213,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - cost JSON schema 與警示門檻測試。
 - 逐集結構化抽取測試：題材、公司、產業、宏觀關鍵字與題材語氣。
 - 週一/週四報告期間計算測試，包含跨週與 `Asia/Taipei`。
-- SQLite 初始化、共用 Analysis Store 保存／backfill，以及 mock Turso connector 測試；正式 Turso 連線獨立驗證。
+- SQLite 初始化、共用 Analysis Store 保存／backfill，以及 mock Turso connector 測試；Turso 專用連線／schema 檢查與備份獨立驗證。
 - company alias normalization 測試，例如 `TSMC`、`2330`、`台積電` 合併。
 - topic normalization 與題材語氣彙總測試。
 - 本機網站主要頁面空狀態與資料顯示測試。

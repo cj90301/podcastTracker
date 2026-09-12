@@ -4,9 +4,9 @@ This checklist validates the local Windows delivery flow for the Daily KOL Conse
 
 ## Current Validation Status
 
-As of 2026-09-06, registration scripts and delivery workflows are implemented, but production Turso connectivity and seven consecutive days of delivery have not been verified. A local query for task names containing Podcast returned no entries; custom task names require a separate check.
+As of 2026-09-11, registration scripts and delivery workflows are implemented. Daily workflows for 2026-09-07 through 2026-09-10 completed on 2026-09-11 with Turso selected, local CUDA transcription, analysis persistence, and email delivery steps recorded in the run logs. These were same-day manual catch-up runs, not scheduled executions, so they do not count toward the seven-day gate.
 
-SQLite tests passed (116 tests, one deprecation warning). Tests using the current Turso environment encountered Windows platform certificate PermissionDenied errors; this is not a successful production connection check.
+Both default Windows tasks, `Podcast Finance Digest Daily Radar` and `Podcast Finance Digest Synthesis Reports`, were queried by exact name and were not found. The seven-day validation has therefore not started. SQLite-selected tests passed (137 tests, one deprecation warning). A fresh dedicated Turso `--check-database` was not run during this documentation audit; run it as a preflight before task registration.
 
 ## Preflight Checks
 
@@ -18,7 +18,7 @@ The read-only database connection/schema check is:
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --check-database
 ```
 
-This checks the selected backend; it does not initialize or migrate a missing schema. Turso production access must be validated separately from mocked/local tests.
+This checks the selected backend; it does not initialize or migrate a missing schema. Completed Turso workflows are operational evidence, but this dedicated connection/schema check should still be recorded separately from mocked/local tests.
 
 Inspect the default task names and their latest results without running them:
 
@@ -143,6 +143,8 @@ Important statuses to check:
 ## Seven-Day Validation Checklist
 
 Record one line per calendar day for seven consecutive days.
+
+Do not enter the 2026-09-07 through 2026-09-10 manual catch-up runs in this table. Start Day 1 only after the scheduled tasks are registered and the existing-digest resend limitation below is resolved or has an explicit recovery procedure.
 
 | Date | Daily email received | Daily status | Monday report | Thursday report | Delivery metadata correct | Log checked | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
