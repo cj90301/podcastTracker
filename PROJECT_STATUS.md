@@ -1,6 +1,6 @@
 # Project Status
 
-更新日期：2026-09-11。依本機程式、測試、執行紀錄與 GitHub 狀態整理；手動執行成功不等同排程驗收完成。
+更新日期：2026-09-12。依本機程式、測試、執行紀錄與 GitHub 狀態整理；手動執行成功不等同排程驗收完成。
 
 ## 目前進度
 
@@ -19,7 +19,7 @@
 - 轉錄片段重試、跨日期 episode retry queue，以及成功分析後移除對應 retry entry。
 - 網站支援每日摘要、單集分析、綜整報告、題材、公司、節目與轉錄歷史。見 [網站操作文件](docs/local-web-viewer.md)。
 - 排程註冊腳本：每日 00:00 處理前一天；每週一／四 08:00 產生綜整。
-- 本機 GPU 轉錄支援 `faster-whisper`、CUDA、模型快取與繁體中文轉換；目前 `.env` 預設仍為 `TRANSCRIBE_BACKEND=openai`。
+- 本機 GPU 轉錄支援 `faster-whisper`、CUDA、模型快取與繁體中文轉換；#82 已完成 operator 實機驗收，`.env` 與程式預設為 `TRANSCRIBE_BACKEND=local`、模型 `large-v3`。
 
 ## 行為界線與已知限制
 
@@ -31,7 +31,7 @@
 
 ## 已驗證
 
-2026-09-11，以 `DATABASE_BACKEND=sqlite` 執行完整 pytest：**137 passed, 1 warning**。警告為 Starlette/httpx TestClient 棄用提示。
+2026-09-12，以 `DATABASE_BACKEND=sqlite` 執行完整 pytest：**138 passed, 1 warning**。警告為 Starlette/httpx TestClient 棄用提示。
 
 PR #89 已合併至 `master`（merge commit `b4a4f44`），包含 Turso 後端、依 Analysis Store 成功資料去重，以及將 libsql 原生 panic 轉為不洩漏憑證的可控錯誤。
 
@@ -39,13 +39,15 @@ PR #89 已合併至 `master`（merge commit `b4a4f44`），包含 Turso 後端�
 
 同批執行以本機 CUDA、`large-v3`、`int8_float16` 完成轉錄，證明本機 GPU 路徑可運作。2026-09-12 已依 #78 的四集模型比較決議採用 `large-v3`，`medium` 保留為低顯存替代方案。四天資料是在同一天手動補跑，不是連續四天排程證據；2026-09-07 曾有一次未完成紀錄，後續重試成功。
 
+#82 以財報狗 EP563 完成 `--latest-only` 實機驗收：35 分 21 秒音檔分兩段，以本機 CUDA 轉錄並寫入 Turso；完整流程 154.593 秒、GPU 顯存峰值 6765 MiB，兩段皆為 `backend: local` 且轉錄預估成本為 0。#84 已將程式與 operator `.env` 預設切為 `local`，第一次排程執行仍待排程註冊後驗證。
+
 本機測試指令見 [AGENTS.md](AGENTS.md#testing-guidelines)，測試後會還原原有後端環境變數。
 
 ## 待驗收與下一步
 
 1. 實作既有未交付 Daily Digest 的補寄流程：重用成功分析，不以 `--force` 重跑轉錄與分析。
 2. 完成 Turso 匯出至本機 SQLite 的備份流程（#75），並執行專用 `--check-database` 驗證連線與 schema。
-3. 完成本機 GPU 實機驗收紀錄並執行預設切換（#82、#84）；#78 已決議採用 `large-v3`，目前 backend 預設仍使用 OpenAI 轉錄。
+3. 觀察 #84 切換後第一次排程執行及連續一週本機轉錄；`large-v3` 已成為預設，OpenAI 保留為明確指定的回退 backend。
 4. 註冊 Windows 排程。兩個預設工作 `Podcast Finance Digest Daily Radar` 與 `Podcast Finance Digest Synthesis Reports` 目前都不存在。
 5. 依 [交付驗收文件](docs/scheduled-delivery-validation.md) 記錄連續 7 天每日交付與週一／四綜整；目前沒有已完成驗收的證據。
 6. 整理 GitHub issue 狀態：#70–#74 的功能已隨 PR #89 合併但 issue 仍開啟；另依優先順序處理 #88、#42 等後續工作。
