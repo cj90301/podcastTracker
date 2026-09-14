@@ -101,6 +101,15 @@ class StoredDailyDigest:
 
 
 @dataclass
+class StoredDailyDigestDelivery:
+    audience: str
+    status: str
+    reason: str | None
+    emailed_at: datetime | None
+    error: str | None
+
+
+@dataclass
 class StoredSynthesisReport:
     id: int
     report_type: str
@@ -273,6 +282,20 @@ class EpisodeAnalysisStore:
                     UNIQUE(daily_digest_id, episode_analysis_id),
                     FOREIGN KEY (daily_digest_id) REFERENCES daily_digests(id) ON DELETE CASCADE,
                     FOREIGN KEY (episode_analysis_id) REFERENCES episode_analyses(id)
+                );
+
+                CREATE TABLE IF NOT EXISTS daily_digest_deliveries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    daily_digest_id INTEGER NOT NULL,
+                    audience TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    reason TEXT,
+                    emailed_at TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(daily_digest_id, audience),
+                    FOREIGN KEY (daily_digest_id) REFERENCES daily_digests(id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS topic_mentions (
@@ -676,6 +699,114 @@ class EpisodeAnalysisStore:
                     digest_date,
                 ),
             )
+
+    def update_daily_digest_delivery(
+        self,
+        *,
+        digest_date: str,
+        audience: str,
+        status: str,
+        reason: str | None = None,
+        emailed_at: datetime | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.initialize()
+        now = datetime.now(emailed_at.tzinfo if emailed_at else None).isoformat()
+        with self._connect() as connection:
+            digest_row = connection.execute(
+                "SELECT id FROM daily_digests WHERE digest_date = ?",
+                (digest_date,),
+            ).fetchone()
+            if digest_row is None:
+                raise RuntimeError(f"Daily digest does not exist: {digest_date}")
+            connection.execute(
+                """
+                INSERT INTO daily_digest_deliveries (
+                    daily_digest_id, audience, status, reason, emailed_at,
+                    error, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(daily_digest_id, audience) DO UPDATE SET
+                    status = excluded.status,
+                    reason = excluded.reason,
+                    emailed_at = excluded.emailed_at,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(digest_row[0]),
+                    audience,
+                    status,
+                    reason,
+                    emailed_at.isoformat() if emailed_at else None,
+                    error,
+                    now,
+                    now,
+                ),
+            )
+
+    def get_daily_digest_delivery(
+        self,
+        *,
+        digest_date: str,
+        audience: str,
+    ) -> StoredDailyDigestDelivery | None:
+        self._prepare_read()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT d.audience, d.status, d.reason, d.emailed_at, d.error
+                FROM daily_digest_deliveries d
+                JOIN daily_digests digest ON digest.id = d.daily_digest_id
+                WHERE digest.digest_date = ? AND d.audience = ?
+                """,
+                (digest_date, audience),
+            ).fetchone()
+        if row is None:
+            return None
+        return StoredDailyDigestDelivery(
+            audience=str(row[0]),
+            status=str(row[1]),
+            reason=str(row[2]) if row[2] is not None else None,
+            emailed_at=datetime.fromisoformat(row[3]) if row[3] else None,
+            error=str(row[4]) if row[4] is not None else None,
+        )
+
+    def claim_daily_digest_delivery(
+        self,
+        *,
+        digest_date: str,
+        audience: str,
+        reason: str,
+    ) -> bool:
+        self.initialize()
+        now = datetime.now().isoformat()
+        with self._connect() as connection:
+            digest_row = connection.execute(
+                "SELECT id FROM daily_digests WHERE digest_date = ?",
+                (digest_date,),
+            ).fetchone()
+            if digest_row is None:
+                raise RuntimeError(f"Daily digest does not exist: {digest_date}")
+            claimed = connection.execute(
+                """
+                INSERT INTO daily_digest_deliveries (
+                    daily_digest_id, audience, status, reason, emailed_at,
+                    error, created_at, updated_at
+                )
+                VALUES (?, ?, 'sending', ?, NULL, NULL, ?, ?)
+                ON CONFLICT(daily_digest_id, audience) DO UPDATE SET
+                    status = 'sending',
+                    reason = excluded.reason,
+                    emailed_at = NULL,
+                    error = NULL,
+                    updated_at = excluded.updated_at
+                WHERE daily_digest_deliveries.status NOT IN ('delivered', 'sending')
+                RETURNING id
+                """,
+                (int(digest_row[0]), audience, reason, now, now),
+            ).fetchone()
+        return claimed is not None
 
     def get_daily_digest(self, digest_date: str) -> StoredDailyDigest | None:
         self._prepare_read()

@@ -35,6 +35,7 @@ py -m venv .venv
 
 - `OPENAI_API_KEY`
 - Gmail SMTP 設定可以先不填；只有使用 `--send-email` 時才需要。
+- `ADMINISTRATOR_EMAIL` 只在無集數、零成功分析或最終轉錄失敗需改寄管理員時才是必要設定。
 
 4. `requirements.txt` 會安裝 `imageio-ffmpeg`，提供 bundled ffmpeg。Podcast 音檔常超過 OpenAI 單次上傳大小，程式會用 `ffmpeg` 自動切段。
 
@@ -106,14 +107,22 @@ data\costs\
 - 成功摘要區依 episode 分段；每一集單獨執行分析 prompt，輸出各自的摘要內容。
 - 不對多集摘要再做跨集整合，避免不同集數的觀點、公司或題材被混在一起。
 - 內容分為成功摘要、無新集數、失敗需人工確認。
-- 使用 `--send-email` 時，沒有新集數也可寄出狀態 email，列出追蹤頻道；仍受下述重跑條件影響。
-- 部分 RSS 或 episode 失敗時仍寄出 email，並列出失敗原因供人工確認。
+- 使用 `--send-email` 時，沒有新集數會將狀態 email 只寄給 `ADMINISTRATOR_EMAIL`，不寄給一般收件者或 Bcc。
+- 只要有最終轉錄失敗（包含成功／失敗混合），整封 Daily Digest 只寄給管理員；成功的 Episode Analysis 仍會保存。
+- 若至少一集分析成功且沒有最終轉錄失敗，仍寄給既有一般收件者與 Bcc。部分 RSS、下載或分析錯誤不會單獨改變路由；零成功分析則只寄管理員。
 - email 成功後才記錄成功交付；失敗重試佇列可在寄信前寫入 `data/state.json`。SMTP 失敗會將 Daily Digest 標為 `failed`，但直接重跑不保證補寄，見下述限制。
 - `--dry-run` 只做 RSS 檢查與集數列出；即使加上 `--send-email` 也不會寄信、不會預覽 digest body、不會寫 state。
 
-### 重跑與補寄限制
+### 重跑與手動補寄
 
-若沒有待處理集數、沒有處理錯誤，且當日 Daily Digest 已存在，目前程式會跳過輸出，未區分該 digest 的 `not_requested`、`pending_email`、`failed` 或 `delivered` 狀態。因此先產生未寄信的 digest 再加 `--send-email`，或 SMTP 失敗後重跑，都不保證補寄。`--force` 會重新分析並可能增加費用，不是單純補寄指令；交付恢復仍待驗收。
+管理員確認失敗已排除並重建原日期的 Daily Digest 後，可只讀取資料庫中的既有內容補寄，不會重新抓 RSS、轉錄或呼叫 OpenAI：
+
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --date 2026-06-17 --force
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --resend-digest 2026-06-17 --send-email
+```
+
+補寄主旨會加上 `[補寄]`，並沿用既有一般收件者與 Bcc。若沒有儲存的 Digest、沒有成功分析、仍有轉錄錯誤、或訂閱者已交付／正在交付，命令會拒絕寄送。`--dry-run` 可預覽補寄資訊且不連線 SMTP、不更新交付狀態。無集數通知是管理員終止通知，不提供訂閱者補寄。
 
 ## ffmpeg 測試
 
