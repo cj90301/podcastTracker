@@ -4,9 +4,9 @@ This checklist validates the local Windows delivery flow for the Daily KOL Conse
 
 ## Current Validation Status
 
-As of 2026-09-11, registration scripts and delivery workflows are implemented. Daily workflows for 2026-09-07 through 2026-09-10 completed on 2026-09-11 with Turso selected, local CUDA transcription, analysis persistence, and email delivery steps recorded in the run logs. These were same-day manual catch-up runs, not scheduled executions, so they do not count toward the seven-day gate.
+As of 2026-09-14, registration scripts and delivery workflows are implemented. PR #92 adds administrator-only abnormal-result routing and an explicit stored-Digest resend command; it is pending merge. Daily workflows for 2026-09-07 through 2026-09-10 completed on 2026-09-11 with Turso selected, local CUDA transcription, analysis persistence, and email delivery steps recorded in the run logs. These were same-day manual catch-up runs, not scheduled executions, so they do not count toward the seven-day gate.
 
-Both default Windows tasks, `Podcast Finance Digest Daily Radar` and `Podcast Finance Digest Synthesis Reports`, were queried by exact name and were not found. The seven-day validation has therefore not started. SQLite-selected tests passed (137 tests, one deprecation warning). A fresh dedicated Turso `--check-database` was not run during this documentation audit; run it as a preflight before task registration.
+Both default Windows tasks, `Podcast Finance Digest Daily Radar` and `Podcast Finance Digest Synthesis Reports`, were queried by exact name and were not found. The seven-day validation has therefore not started. SQLite-selected tests passed (143 tests, one deprecation warning). A fresh dedicated Turso `--check-database` was not run during this documentation audit; run it as a preflight before task registration.
 
 ## Preflight Checks
 
@@ -144,7 +144,7 @@ Important statuses to check:
 
 Record one line per calendar day for seven consecutive days.
 
-Do not enter the 2026-09-07 through 2026-09-10 manual catch-up runs in this table. Start Day 1 only after the scheduled tasks are registered and the existing-digest resend limitation below is resolved or has an explicit recovery procedure.
+Do not enter the 2026-09-07 through 2026-09-10 manual catch-up runs in this table. Start Day 1 only after PR #92 is merged, its required administrator setting is configured, and the scheduled tasks are registered.
 
 | Date | Daily email received | Daily status | Monday report | Thursday report | Delivery metadata correct | Log checked | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -158,7 +158,7 @@ Do not enter the 2026-09-07 through 2026-09-10 manual catch-up runs in this tabl
 
 Stage 3 is complete only if all of these are true:
 
-- Daily email is received every day, including empty-day reports.
+- A daily notification is received every day: normal results by subscribers; empty, zero-success, and final-transcription-failure results by the administrator only.
 - Monday report is received on Monday.
 - Thursday report is received on Thursday.
 - Partial source or episode failures appear in email and logs without blocking successful items.
@@ -168,10 +168,16 @@ Stage 3 is complete only if all of these are true:
 - Logs clearly identify the run type and status.
 - No API keys, SMTP passwords, tokens, `.env` contents, or credentials are copied into logs, docs, issue comments, or emails.
 
-## Existing Digest and Delivery Recovery Limitation
+## Existing Digest and Delivery Recovery
 
-The current daily flow skips output when there are no pending episodes, no processing errors, and a Daily Digest already exists for the date. It does not check whether that digest's email status is `failed`, `pending_email`, `not_requested`, or `delivered` before skipping.
+The daily flow still skips output when there are no pending episodes, no processing errors, and a Daily Digest already exists for the date. Do not use an ordinary rerun as delivery recovery.
 
-Consequently, rerunning after SMTP failure, or adding `--send-email` after a non-email run, does not guarantee delivery. Record such a case as an unresolved recovery issue; do not mark the reliability gate complete based on deduplication alone. `--force` reprocesses episodes and can incur model costs; it is not a resend-only command.
+After confirming that the stored Digest has successful analyses and no unresolved transcription failure, use:
 
-`--send-email` enables empty-day output, subject to the existing-digest skip condition. `SEND_EMPTY_EMAIL=true` also enables empty-day output but does not itself authorize SMTP delivery. Keep the seven-day table blank until actual observations are available.
+```powershell
+.\.venv\Scripts\python.exe .\src\podcast_digest.py --resend-digest YYYY-MM-DD --send-email
+```
+
+This command does not fetch RSS, transcribe, or call OpenAI. It adds `[補寄]`, uses the configured subscriber recipient/Bcc, and refuses an already completed or in-progress subscriber delivery. `--force` remains a reprocessing command and can incur model costs.
+
+`--send-email` enables empty-day output, subject to the existing-digest shortcut; empty-day output is sent only to `ADMINISTRATOR_EMAIL`. `SEND_EMPTY_EMAIL=true` also enables empty-day output but does not itself authorize SMTP delivery. Keep the seven-day table blank until actual observations are available.

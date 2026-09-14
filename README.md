@@ -2,7 +2,7 @@
 
 本機每天讀取指定 Podcast RSS，找出台灣時間當天發布的新集數，逐集下載音檔、轉錄，並用 OpenAI 對每一集各自產生財經摘要。每日輸出的 UTF-8 `.txt` 與 email 會保留每集獨立摘要，不再把多集內容混成單一綜合分析。只有加上 `--send-email` 才會實際寄信。
 
-主成功標準：每天自動寄出 Podcast 財經摘要 email。沒有新集數時也要寄出狀態信，列出已檢查頻道供人工確認。
+主成功標準：每天自動寄出 Podcast 財經摘要 email。正常結果寄給一般收件者；沒有新集數時只寄管理員狀態信，列出已檢查頻道供人工確認。
 
 ## 目前試行頻道
 
@@ -110,7 +110,7 @@ data\costs\
 - 使用 `--send-email` 時，沒有新集數會將狀態 email 只寄給 `ADMINISTRATOR_EMAIL`，不寄給一般收件者或 Bcc。
 - 只要有最終轉錄失敗（包含成功／失敗混合），整封 Daily Digest 只寄給管理員；成功的 Episode Analysis 仍會保存。
 - 若至少一集分析成功且沒有最終轉錄失敗，仍寄給既有一般收件者與 Bcc。部分 RSS、下載或分析錯誤不會單獨改變路由；零成功分析則只寄管理員。
-- email 成功後才記錄成功交付；失敗重試佇列可在寄信前寫入 `data/state.json`。SMTP 失敗會將 Daily Digest 標為 `failed`，但直接重跑不保證補寄，見下述限制。
+- email 成功後才記錄對應 audience 的成功交付；失敗重試佇列可在寄信前寫入 `data/state.json`。SMTP 失敗不會標成成功，補寄請使用下述明確指令。
 - `--dry-run` 只做 RSS 檢查與集數列出；即使加上 `--send-email` 也不會寄信、不會預覽 digest body、不會寫 state。
 
 ### 重跑與手動補寄
