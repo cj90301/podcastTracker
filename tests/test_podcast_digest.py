@@ -456,6 +456,7 @@ def test_transcription_retries_only_the_failed_segment_and_records_outcomes(tmp_
 
     client = types.SimpleNamespace(audio=types.SimpleNamespace(transcriptions=Transcriptions()))
     tracker = pd.CostTracker()
+    monkeypatch.setenv("TRANSCRIBE_BACKEND", "openai")
     monkeypatch.setenv("TRANSCRIBE_MAX_RETRIES", "3")
     monkeypatch.setenv("OPENAI_TRANSCRIBE_TIMEOUT_SECONDS", "180")
     monkeypatch.setattr(pd, "split_audio_if_needed", lambda *args, **kwargs: [first, second])
@@ -504,6 +505,7 @@ def test_transcription_records_exhausted_segment_failure(tmp_path, monkeypatch):
 
     client = types.SimpleNamespace(audio=types.SimpleNamespace(transcriptions=Transcriptions()))
     tracker = pd.CostTracker()
+    monkeypatch.setenv("TRANSCRIBE_BACKEND", "openai")
     monkeypatch.setenv("TRANSCRIBE_MAX_RETRIES", "2")
     monkeypatch.setattr(pd, "split_audio_if_needed", lambda *args, **kwargs: [part])
     monkeypatch.setattr(pd, "get_audio_duration_seconds", lambda path: 60)

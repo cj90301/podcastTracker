@@ -229,7 +229,7 @@ the selected backend. Turso mode does not require a local
 
 開啟 [本機網站](http://127.0.0.1:8000)，可瀏覽每日摘要、單集分析、綜整報告、題材、公司、節目與轉錄歷史。網站直接讀取 process environment，不會自行載入 `.env`；Turso 啟動方式見 [網站操作文件](docs/local-web-viewer.md)。
 
-本機 pytest 請明確設定 `DATABASE_BACKEND=sqlite`，避免 CLI 測試載入 `.env` 後選到正式 Turso。完整指令與設定還原方式見 [測試指南](AGENTS.md#testing-guidelines)。2026-09-11 SQLite 測試結果為 137 passed、1 個棄用警告；Turso 操作證據與 7 天交付狀態見 [專案進度](PROJECT_STATUS.md)。
+本機 pytest 請明確設定 `DATABASE_BACKEND=sqlite`，避免 CLI 測試載入 `.env` 後選到正式 Turso。完整指令與設定還原方式見 [測試指南](AGENTS.md#testing-guidelines)。2026-09-12 SQLite 測試結果為 138 passed、1 個棄用警告；Turso 操作證據與 7 天交付狀態見 [專案進度](PROJECT_STATUS.md)。
 
 ## 成本控制
 
@@ -271,16 +271,16 @@ EPISODE_WARNING_COUNT=5
 ```
 
 清理範圍限原始音檔、壓縮音檔與音檔切段；`data/transcripts/`、`data/digests/`、`data/costs/`、`data/state.json` 不應刪除。
-# 本地 GPU 轉錄（可選）
+# 本地 GPU 轉錄
 
-預設 `TRANSCRIBE_BACKEND=openai`；#78 已決議本機模型使用完整 decoder `large-v3`，公司名與數字品質優先於速度。顯存不足時改用 `medium`。本機 CUDA 已完成實際 Daily Digest 轉錄，正式切換預設前仍需完成 #82／#84 驗收。
+預設 `TRANSCRIBE_BACKEND=local`；#78 已決議本機模型使用完整 decoder `large-v3`，公司名與數字品質優先於速度。顯存不足時改用 `medium`。#82 已在 operator 的 RTX 3060 Ti 上完成 CUDA 實機驗收；可明確設定 `TRANSCRIBE_BACKEND=openai` 切回雲端轉錄。
 Episode Analysis 與 Daily Digest 仍使用 OpenAI，因此正常分析流程仍需要 `OPENAI_API_KEY`。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-local-transcribe.txt
 ```
 
-在 `.env` 設定 `TRANSCRIBE_BACKEND=local`、`TRANSCRIBE_LOCAL_DEVICE=auto`，再預先下載／載入模型：
+首次使用或變更模型後，先預下載並載入模型：
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --check-transcriber

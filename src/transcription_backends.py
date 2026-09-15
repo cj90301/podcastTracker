@@ -184,7 +184,7 @@ def _local_transcriber(config):
 
 
 def build_transcriber(client):
-    backend = os.getenv("TRANSCRIBE_BACKEND", "openai")
+    backend = os.getenv("TRANSCRIBE_BACKEND", "local")
     if backend == "openai":
         model = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
         cached = getattr(client, "_podcast_transcriber", None)
@@ -202,7 +202,7 @@ def build_transcriber(client):
 def check_transcriber() -> int:
     import json
     try:
-        if os.getenv("TRANSCRIBE_BACKEND", "openai") == "local":
+        if os.getenv("TRANSCRIBE_BACKEND", "local") == "local":
             transcriber = LocalWhisperTranscriber(LocalConfig.from_env())
             print(json.dumps(transcriber.describe(), ensure_ascii=False))
             transcriber.load()
