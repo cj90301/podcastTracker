@@ -274,6 +274,50 @@ def test_daily_digest_store_updates_email_status(tmp_path):
     assert digest.emailed_at == datetime.fromisoformat("2026-06-17T11:10:00+08:00")
 
 
+def test_daily_digest_store_tracks_administrator_and_subscriber_separately(tmp_path):
+    store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
+    store.save_daily_digest(
+        DailyDigestRecord(
+            digest_date="2026-06-17",
+            generated_at=datetime.fromisoformat("2026-06-17T11:00:00+08:00"),
+            digest_markdown="# Digest",
+            checked_sources=[],
+            no_new_sources=[],
+            errors=[],
+            episode_analysis_ids=[],
+        )
+    )
+
+    store.update_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="administrator",
+        status="delivered",
+        reason="no_episodes",
+        emailed_at=datetime.fromisoformat("2026-06-17T11:05:00+08:00"),
+    )
+    store.update_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="subscriber",
+        status="not_applicable",
+        reason="no_episodes",
+    )
+
+    administrator = store.get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="administrator",
+    )
+    subscriber = store.get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="subscriber",
+    )
+
+    assert administrator.status == "delivered"
+    assert administrator.reason == "no_episodes"
+    assert administrator.emailed_at == datetime.fromisoformat("2026-06-17T11:05:00+08:00")
+    assert subscriber.status == "not_applicable"
+    assert subscriber.emailed_at is None
+
+
 def test_episode_analysis_store_persists_mentions_with_source_references(tmp_path):
     store = EpisodeAnalysisStore(tmp_path / "podcast_tracker.db")
     store.save_episode_analysis(

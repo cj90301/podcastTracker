@@ -21,6 +21,7 @@ EXPECTED_ANALYSIS_TABLES = frozenset(
         "episode_analyses",
         "daily_digests",
         "daily_digest_items",
+        "daily_digest_deliveries",
         "synthesis_reports",
         "topic_mentions",
         "company_mentions",

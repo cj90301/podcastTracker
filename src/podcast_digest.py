@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta
 from email.header import Header
 from email.message import EmailMessage
 from email.policy import SMTP
+from email.utils import parseaddr
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -65,6 +66,8 @@ DEFAULT_AUDIO_SAMPLE_RATE = "16000"
 DEFAULT_TRANSCRIBE_USD_PER_MINUTE = "0.006"
 DEFAULT_SUMMARY_INPUT_USD_PER_1M = "0.15"
 DEFAULT_SUMMARY_OUTPUT_USD_PER_1M = "0.60"
+DAILY_DIGEST_AUDIENCE_ADMINISTRATOR = "administrator"
+DAILY_DIGEST_AUDIENCE_SUBSCRIBER = "subscriber"
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -254,6 +257,7 @@ def record_episode_failure(
     stage: str,
     error: str,
     failed_at: datetime,
+    digest_date: str,
 ) -> dict:
     existing = failed_episodes.get(episode.key) or {}
     attempts = int(existing.get("attempts") or 0) + 1
@@ -268,6 +272,7 @@ def record_episode_failure(
         "attempts": attempts,
         "last_error": error,
         "last_failed_at": failed_at.isoformat(),
+        "digest_date": str(existing.get("digest_date") or digest_date),
         "status": "manual_confirmation" if attempts >= max_attempts else "retry_scheduled",
         "next_retry_at": None,
     }
@@ -1716,14 +1721,22 @@ def build_daily_warnings(episode_summaries: list[tuple[Episode, str]], cost_trac
     return warnings
 
 
-def send_email(config: dict, subject: str, body: str) -> None:
+def send_email(
+    config: dict,
+    subject: str,
+    body: str,
+    *,
+    recipient_override: str | None = None,
+) -> None:
     host = os.getenv("SMTP_HOST", "smtp.gmail.com")
     port = int(os.getenv("SMTP_PORT", "465"))
     user = os.getenv("SMTP_USER")
     password = os.getenv("SMTP_PASSWORD")
     sender = os.getenv("MAIL_FROM") or user
-    recipient = config["email"]["recipient"]
-    bcc_recipients = parse_bcc_recipients(config["email"].get("bcc"))
+    recipient = recipient_override or config["email"]["recipient"]
+    bcc_recipients = (
+        [] if recipient_override else parse_bcc_recipients(config["email"].get("bcc"))
+    )
 
     missing = [name for name, value in {
         "SMTP_USER": user,
@@ -1736,7 +1749,61 @@ def send_email(config: dict, subject: str, body: str) -> None:
     with smtplib.SMTP_SSL(host, port) as smtp:
         smtp.login(user, password)
         message = build_email_message(sender, recipient, subject, body, bcc_recipients=bcc_recipients)
-        smtp.send_message(message)
+        if recipient_override:
+            smtp.send_message(message, from_addr=sender, to_addrs=[recipient])
+        else:
+            smtp.send_message(message)
+
+
+@dataclass(frozen=True)
+class DailyDigestEmailRoute:
+    audience: str
+    reason: str
+
+
+def select_daily_digest_email_route(
+    *,
+    matching_episode_count: int,
+    successful_analysis_count: int,
+    processing_errors: list[ProcessingError],
+) -> DailyDigestEmailRoute:
+    if matching_episode_count == 0 and successful_analysis_count == 0:
+        return DailyDigestEmailRoute(
+            DAILY_DIGEST_AUDIENCE_ADMINISTRATOR,
+            "no_episodes",
+        )
+    if any(error.stage == "transcription" for error in processing_errors):
+        return DailyDigestEmailRoute(
+            DAILY_DIGEST_AUDIENCE_ADMINISTRATOR,
+            "transcription_failure",
+        )
+    if successful_analysis_count == 0:
+        return DailyDigestEmailRoute(
+            DAILY_DIGEST_AUDIENCE_ADMINISTRATOR,
+            "no_successful_analysis",
+        )
+    return DailyDigestEmailRoute(DAILY_DIGEST_AUDIENCE_SUBSCRIBER, "normal")
+
+
+def administrator_email() -> str:
+    value = (os.getenv("ADMINISTRATOR_EMAIL") or "").strip()
+    display_name, parsed = parseaddr(value)
+    if (
+        not value
+        or display_name
+        or parsed != value
+        or value.count("@") != 1
+        or any(character in value for character in "\r\n,;")
+    ):
+        raise RuntimeError(
+            "ADMINISTRATOR_EMAIL must contain one valid email address when administrator routing is required."
+        )
+    local_part, domain = value.rsplit("@", 1)
+    if not local_part or "." not in domain or domain.startswith(".") or domain.endswith("."):
+        raise RuntimeError(
+            "ADMINISTRATOR_EMAIL must contain one valid email address when administrator routing is required."
+        )
+    return value
 
 
 def encode_email_header(value: str) -> str:
@@ -2052,6 +2119,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true", help="Check RSS availability and matching episodes only.")
     parser.add_argument("--send-email", action="store_true", help="Send the generated digest by email.")
     parser.add_argument(
+        "--resend-digest",
+        metavar="YYYY-MM-DD",
+        help="Send one stored Daily Digest to the normal subscriber recipients without regenerating it.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Reprocess episodes even if a successful Analysis exists in the selected store.",
@@ -2365,6 +2437,88 @@ def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneIn
     return 0
 
 
+def run_resend_daily_digest_command(
+    args: argparse.Namespace,
+    config: dict,
+    tz: ZoneInfo,
+) -> int:
+    try:
+        digest_date = date.fromisoformat(args.resend_digest).isoformat()
+    except ValueError as exc:
+        raise RuntimeError("--resend-digest must use YYYY-MM-DD.") from exc
+
+    store = create_analysis_store()
+    store.initialize()
+    digest = store.get_daily_digest(digest_date)
+    if digest is None:
+        raise RuntimeError(f"No stored Daily Digest exists for {digest_date}.")
+    if not digest.episode_analysis_ids:
+        raise RuntimeError("Stored Daily Digest has no successful Episode Analyses; resend refused.")
+    if any(error.get("stage") == "transcription" for error in digest.errors):
+        raise RuntimeError("Stored Daily Digest has an unresolved transcription failure; resend refused.")
+
+    subscriber_delivery = store.get_daily_digest_delivery(
+        digest_date=digest_date,
+        audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+    )
+    if (
+        digest.email_status == "delivered"
+        or (
+            subscriber_delivery is not None
+            and subscriber_delivery.status in {"delivered", "sending"}
+        )
+    ):
+        raise RuntimeError("Subscriber delivery is already complete or in progress; resend refused.")
+
+    subject = (
+        f"[補寄] {digest.email_subject}"
+        if digest.email_subject
+        else f"[補寄] {build_daily_digest_subject(config, date.fromisoformat(digest_date))}"
+    )
+    if args.dry_run:
+        print("\n--- DRY RUN RESEND PREVIEW ---\n")
+        print(f"Digest date: {digest_date}")
+        print(f"Subject: {subject}")
+        print("Audience: configured subscriber recipients")
+        return 0
+    if not args.send_email:
+        raise RuntimeError("--resend-digest requires --send-email (or --dry-run for preview).")
+
+    if not store.claim_daily_digest_delivery(
+        digest_date=digest_date,
+        audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+        reason="manual_resend",
+    ):
+        raise RuntimeError("Subscriber delivery is already complete or in progress; resend refused.")
+    try:
+        send_email(config, subject, digest.digest_markdown)
+    except Exception as exc:
+        store.update_daily_digest_delivery(
+            digest_date=digest_date,
+            audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+            status="failed",
+            reason="manual_resend",
+            error=sanitize_error(exc),
+        )
+        raise
+
+    emailed_at = datetime.now(tz)
+    store.update_daily_digest_delivery(
+        digest_date=digest_date,
+        audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+        status="delivered",
+        reason="manual_resend",
+        emailed_at=emailed_at,
+    )
+    store.update_daily_digest_email_status(
+        digest_date=digest_date,
+        email_status="delivered",
+        emailed_at=emailed_at,
+    )
+    print(f"Stored Daily Digest {digest_date} sent to configured subscriber recipients.")
+    return 0
+
+
 def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> int:
     target = resolve_target_date(args.date, tz)
     dates = selected_dates(target, args.lookback_days)
@@ -2554,13 +2708,17 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
 
                 if not args.dry_run:
                     processed_at = datetime.now(tz)
+                    retry_record = failed_episodes.get(episode.key) if episode.key in retry_keys else None
+                    analysis_digest_date = str(
+                        (retry_record or {}).get("digest_date") or target.isoformat()
+                    )
                     state_record = {
                         "source": episode.source_name,
                         "title": episode.title,
                         "guid": episode.guid,
                         "pub_dt": episode.pub_dt.isoformat(),
                         "processed_at": processed_at.isoformat(),
-                        "digest_date": target.isoformat(),
+                        "digest_date": analysis_digest_date,
                         "delivery_status": "pending_email",
                         "summary_source": result.summary_source,
                     }
@@ -2573,7 +2731,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                             analysis_text=result.summary,
                             analysis_created_at=processed_at,
                             summary_source=result.summary_source,
-                            digest_date=target.isoformat(),
+                            digest_date=analysis_digest_date,
                             transcription_error=result.transcription_error,
                             metadata={
                                 "kol_radar_signals": build_episode_radar_metadata(result.summary),
@@ -2600,6 +2758,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                         stage=stage,
                         error=reason,
                         failed_at=datetime.now(tz),
+                        digest_date=target.isoformat(),
                     )
                     state_changed = True
                 run_logger.log(
@@ -2698,6 +2857,11 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             save_json(STATE_PATH, state)
 
         subject = build_daily_digest_subject(config, target)
+        email_route = select_daily_digest_email_route(
+            matching_episode_count=len(episodes),
+            successful_analysis_count=len(episode_analysis_ids),
+            processing_errors=processing_errors,
+        )
         if not args.dry_run:
             store.save_daily_digest(
                 DailyDigestRecord(
@@ -2712,9 +2876,48 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     cost_path=cost_path,
                     cost_metadata=cost_payload,
                     email_subject=subject,
-                    email_status="pending_email" if args.send_email else "not_requested",
+                    email_status=(
+                        "pending_email"
+                        if args.send_email
+                        and email_route.audience == DAILY_DIGEST_AUDIENCE_SUBSCRIBER
+                        else (
+                            "pending_administrator"
+                            if args.send_email
+                            else "not_requested"
+                        )
+                    ),
                 )
             )
+            existing_subscriber_delivery = store.get_daily_digest_delivery(
+                digest_date=target.isoformat(),
+                audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+            )
+            if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR:
+                if (
+                    existing_subscriber_delivery is None
+                    or existing_subscriber_delivery.status != "delivered"
+                ):
+                    store.update_daily_digest_delivery(
+                        digest_date=target.isoformat(),
+                        audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+                        status=(
+                            "not_applicable"
+                            if email_route.reason == "no_episodes"
+                            else "pending_manual_release"
+                        ),
+                        reason=email_route.reason,
+                    )
+            if (
+                email_route.audience != DAILY_DIGEST_AUDIENCE_SUBSCRIBER
+                or existing_subscriber_delivery is None
+                or existing_subscriber_delivery.status != "delivered"
+            ):
+                store.update_daily_digest_delivery(
+                    digest_date=target.isoformat(),
+                    audience=email_route.audience,
+                    status="pending" if args.send_email else "not_requested",
+                    reason=email_route.reason,
+                )
             run_logger.log(
                 "analysis_store",
                 "daily digest persisted",
@@ -2737,28 +2940,91 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 0
 
         if args.send_email:
-            run_logger.log("email", "sending daily radar email", recipient_configured=True)
+            administrator_recipient = None
+            if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR:
+                try:
+                    administrator_recipient = administrator_email()
+                except RuntimeError:
+                    delivery_store = create_analysis_store()
+                    delivery_store.update_daily_digest_delivery(
+                        digest_date=target.isoformat(),
+                        audience=email_route.audience,
+                        status="failed",
+                        reason=email_route.reason,
+                        error="Administrator email configuration is missing or invalid.",
+                    )
+                    delivery_store.update_daily_digest_email_status(
+                        digest_date=target.isoformat(),
+                        email_status="administrator_failed",
+                    )
+                    raise
+            run_logger.log(
+                "email",
+                "sending daily radar email",
+                audience=email_route.audience,
+                reason=email_route.reason,
+            )
             try:
-                send_email(config, subject, digest)
-            except Exception:
+                if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR:
+                    send_email(
+                        config,
+                        subject,
+                        digest,
+                        recipient_override=administrator_recipient,
+                    )
+                else:
+                    send_email(config, subject, digest)
+            except Exception as exc:
                 run_logger.log("email", "daily radar email delivery failed")
-                create_analysis_store().update_daily_digest_email_status(
-                    digest_date=target.isoformat(),
-                    email_status="failed",
+                delivery_error = (
+                    "Administrator email delivery failed."
+                    if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR
+                    else sanitize_error(exc)
                 )
+                delivery_store = create_analysis_store()
+                delivery_store.update_daily_digest_delivery(
+                    digest_date=target.isoformat(),
+                    audience=email_route.audience,
+                    status="failed",
+                    reason=email_route.reason,
+                    error=delivery_error,
+                )
+                delivery_store.update_daily_digest_email_status(
+                    digest_date=target.isoformat(),
+                    email_status=(
+                        "administrator_failed"
+                        if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR
+                        else "failed"
+                    ),
+                )
+                if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR:
+                    raise RuntimeError(delivery_error) from None
                 raise
-            print(f"Email sent to {config['email']['recipient']}")
+            print(f"Email sent to configured {email_route.audience} recipient(s).")
             emailed_at_dt = datetime.now(tz)
             emailed_at = emailed_at_dt.isoformat()
-            for episode_key, state_record in pending_state_records:
-                state_record["emailed_at"] = emailed_at
-                state_record["delivery_status"] = "delivered"
-                processed[episode_key] = state_record
-            if pending_state_records:
-                save_json(STATE_PATH, state)
-            create_analysis_store().update_daily_digest_email_status(
+            if email_route.audience == DAILY_DIGEST_AUDIENCE_SUBSCRIBER:
+                for episode_key, state_record in pending_state_records:
+                    state_record["emailed_at"] = emailed_at
+                    state_record["delivery_status"] = "delivered"
+                    processed[episode_key] = state_record
+                if pending_state_records:
+                    save_json(STATE_PATH, state)
+                create_analysis_store().update_daily_digest_email_status(
+                    digest_date=target.isoformat(),
+                    email_status="delivered",
+                    emailed_at=emailed_at_dt,
+                )
+            else:
+                create_analysis_store().update_daily_digest_email_status(
+                    digest_date=target.isoformat(),
+                    email_status="administrator_delivered",
+                )
+            create_analysis_store().update_daily_digest_delivery(
                 digest_date=target.isoformat(),
-                email_status="delivered",
+                audience=email_route.audience,
+                status="delivered",
+                reason=email_route.reason,
                 emailed_at=emailed_at_dt,
             )
 
@@ -2813,6 +3079,8 @@ def main() -> int:
         return 0
     if args.repair_digest_date:
         return run_repair_digest_command(args, config, tz)
+    if args.resend_digest:
+        return run_resend_daily_digest_command(args, config, tz)
     if args.generate_synthesis:
         return run_synthesis_command(args, tz)
     if args.latest_only:

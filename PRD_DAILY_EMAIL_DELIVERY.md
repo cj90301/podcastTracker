@@ -2,9 +2,9 @@
 
 Historical target issue label: `ready-for-agent`; related GitHub issue status was reviewed on 2026-09-11.
 
-## Revision Status — 2026-09-11
+## Revision Status — 2026-09-14
 
-This PRD retains the original delivery goal and story numbers. The current contract supersedes RSS-description fallback, email-body dry-run preview, and state-file-based analysis deduplication. Core implementation, SQLite tests, and Turso-backed manual daily runs exist; resend recovery and seven-day scheduled delivery remain unverified. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+This PRD retains the original delivery goal and story numbers. The current contract supersedes RSS-description fallback, email-body dry-run preview, and state-file-based analysis deduplication. PR #92 adds administrator-only abnormal-result delivery and explicit stored-Digest resend recovery with mocked SMTP and SQLite/Turso-compatible tests. Production merge and seven-day scheduled delivery remain unverified. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 | Original requirement | Current contract |
 | --- | --- |
@@ -13,15 +13,15 @@ This PRD retains the original delivery goal and story numbers. The current contr
 | Story 24: upgrade fallback | Force requests reprocessing after a transcript becomes available; no new fallback analyses are allowed. |
 | Story 25: email dry-run preview | Daily dry-run is RSS-only; no digest body or recipient preview. |
 
-Known gap: an existing Daily Digest can cause a run with no pending episodes and no processing errors to skip output regardless of email status. Retrying after SMTP failure or after a non-email run does not guarantee a resend. This gap does not relax the delivery-assurance goal.
+The existing-Digest shortcut remains, so ordinary reruns are not a delivery-recovery mechanism. The explicit recovery contract is `--resend-digest YYYY-MM-DD --send-email`, which loads the stored Digest only, rejects unsafe or already-delivered cases, and does not repeat RSS, transcription, or OpenAI work.
 
 ## Problem Statement
 
-使用者希望這個工具的主要成功標準不是只產生本機 digest，而是每天自動寄出一封 Podcast 財經摘要 email。原始立案時，每日交付尚缺空日報告、部分失敗處理、交付狀態、日誌與持續驗收。如今主要流程已實作；RSS fallback 與 Email body dry-run preview 已被取代，補寄恢復與 7 天驗收仍未完成。
+使用者希望這個工具的主要成功標準不是只產生本機 digest，而是每天自動寄出一封 Podcast 財經摘要 email。原始立案時，每日交付尚缺空日報告、部分失敗處理、交付狀態、日誌與持續驗收。如今主要流程已實作；RSS fallback 與 Email body dry-run preview 已被取代，手動補寄已於 PR #92 實作，7 天排程驗收仍未完成。
 
 ## Solution
 
-建立一條以每日 email 為核心的交付流程。系統每天檢查追蹤頻道，無論是否有新集數都寄出純文字 Markdown email。email 開頭提供 5 行以內總覽，內容分為成功摘要、無新集數、失敗需人工確認。成功摘要必須依 episode 分段呈現，每集各自執行分析 prompt 並產生自己的摘要內容；每日 digest/email 只負責組裝各集結果，不再對多集內容做二次跨集整合。分析先存入 Analysis Store；成功寄信後才標記成功交付，retry queue 可提前更新。寄信失敗應可補寄是驗收目標，目前既有 digest 的跳過條件仍會阻礙恢復。NotebookLM 精簡稿與 HTML email 美化不阻塞主線。
+建立一條以每日 email 為核心的交付流程。系統每天檢查追蹤頻道；正常結果寄給訂閱者，無集數、零成功分析或最終轉錄失敗只寄管理員。email 開頭提供 5 行以內總覽，內容分為成功摘要、無新集數、失敗需人工確認。成功摘要必須依 episode 分段呈現，每集各自執行分析 prompt 並產生自己的摘要內容；每日 digest/email 只負責組裝各集結果，不再對多集內容做二次跨集整合。分析先存入 Analysis Store；各 audience 只有 SMTP 成功後才標記成功交付，retry queue 可提前更新。未交付訂閱者的安全補寄使用 stored-Digest resend。NotebookLM 精簡稿與 HTML email 美化不阻塞主線。
 
 ## User Stories
 
@@ -64,8 +64,9 @@ Known gap: an existing Daily Digest can cause a run with no pending episodes and
 - Email sections are: overview, successful summaries, no-new-episode sources, and failures requiring manual confirmation.
 - Successful summaries are episode-scoped: one episode gets one analysis prompt call and one summary section.
 - The daily digest/email renderer must not send multiple episode summaries into another model call for cross-episode synthesis.
-- Empty-day emails are required and must list all tracked sources.
-- Partial-failure emails are required and must preserve successful summaries.
+- Empty-day emails are required, must list all tracked sources, and are delivered only to the administrator.
+- A final transcription failure routes the whole Daily Digest only to the administrator, including mixed success/failure; successful analyses remain stored for later correction and release.
+- Non-transcription partial failures preserve successful summaries and use normal subscriber delivery when at least one analysis succeeded.
 - Email is sent without attachments.
 - Email failure prevents successful delivery metadata; it does not prevent analysis persistence or episode retry queue updates.
 - `state.json.processed` records delivery metadata for newly analysed episodes. `failed_episodes` holds retry records; Analysis Store success determines episode deduplication.
@@ -73,6 +74,8 @@ Known gap: an existing Daily Digest can cause a run with no pending episodes and
 - RSS description is metadata only; new analyses require successful transcription.
 - Failed episodes must not create successful analyses or successful delivery records; they may create persistent retry records.
 - Force mode may reprocess episodes with a transcript and incur additional model costs; it is not a resend-only operation.
+- Manual resend loads one stored Daily Digest, adds `[補寄]`, uses the existing subscriber recipient/Bcc, and refuses missing, zero-success, unresolved-transcription, delivered, or in-progress cases.
+- Administrator and subscriber delivery status/timestamps are persisted separately without persisting the administrator address.
 - Daily dry-run with send-email enabled ignores delivery: check RSS, list matching episodes, and write a run log only. No analysis database/state writes, audio downloads, OpenAI or SMTP calls.
 - Cost and episode warning thresholds are warnings only, not processing limits.
 - Missing audio or failed transcription must be reported as a failure, even when an RSS description exists.
@@ -94,7 +97,7 @@ Tests should verify external behavior through the highest practical seam: CLI ex
 - Cost report seam: verify total and per-episode costs are available for email while detailed fields remain in JSON.
 - Scheduler seam: verify the registered task uses the correct working directory, Python path, and environment.
 
-The pytest suite exists. Use SQLite explicitly for local tests and mocks for external services; see [AGENTS.md](AGENTS.md#testing-guidelines). The 2026-09-11 local result was 133 passed with one deprecation warning. Turso-backed manual daily runs provide operational evidence but do not replace resend testing or scheduled-delivery validation. Resolve the existing-digest resend gap before declaring reliability complete.
+The pytest suite exists. Use SQLite explicitly for local tests and mocks for external services; see [AGENTS.md](AGENTS.md#testing-guidelines). The 2026-09-14 local result was 143 passed with one deprecation warning. Turso-backed manual daily runs and mocked resend tests provide implementation evidence but do not replace scheduled-delivery validation.
 
 ## Out of Scope
 
@@ -108,6 +111,6 @@ The pytest suite exists. Use SQLite explicitly for local tests and mocks for ext
 
 ## Further Notes
 
-The PRD assumes the core user value is delivery assurance: the user must receive one daily email unless SMTP itself fails. A day with no new episodes is still a successful delivery if the email lists checked sources. A day with partial feed or episode failures is still a successful delivery if successful work, empty sources, and failures are clearly separated.
+The PRD assumes the core user value is delivery assurance: one daily notification must be delivered unless SMTP itself fails. Subscribers receive normal successful results; the administrator alone receives no-episode, zero-success, and final-transcription-failure results. Partial non-transcription failures may still use subscriber delivery when successful work, empty sources, and failures are clearly separated.
 
 Historical publication note: initial issue publication was blocked by tooling at the time. Related GitHub issues were reviewed on 2026-09-11; issue status is tracked separately from this requirements document. Scheduled defaults are daily 00:00 for yesterday and Monday/Thursday 08:00 for synthesis; actual seven-day receipt records belong in [delivery validation](docs/scheduled-delivery-validation.md).

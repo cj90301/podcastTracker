@@ -81,8 +81,16 @@ An existing successful transcript-based Episode Analysis in the selected Analysi
 _Avoid_: Delivered episode, processed state (as the analysis deduplication authority)
 
 **Delivery Status**:
-Whether a delivery artifact was requested for email, is pending, failed, or was delivered. A Daily Digest uses `not_requested`, `pending_email`, `failed`, and `delivered`; only SMTP success permits `delivered`. Synthesis generation status (`completed`, `empty`, `failed`) is separate from its email metadata. A saved report is not proof of receipt.
+Whether a delivery artifact was requested for email, is pending, failed, or was delivered. Daily Digest delivery is tracked separately for the `subscriber` and `administrator` audiences in the Analysis Store; only SMTP success permits an audience to become `delivered`. The legacy Daily Digest `email_status` remains a summary field for the viewer. Synthesis generation status (`completed`, `empty`, `failed`) is separate from its email metadata. A saved report is not proof of receipt.
 _Avoid_: Analysis success, report completion
+
+**Daily Digest Delivery Audience**:
+The recipient class selected for one Daily Digest run. Normal runs with at least one successful Episode Analysis and no final transcription failure use the configured subscriber recipient and Bcc. No-episode, zero-success, and final-transcription-failure runs use only `ADMINISTRATOR_EMAIL`; subscriber headers and SMTP envelope recipients must be excluded. The actual administrator address is never persisted or logged.
+_Avoid_: Recipient address, delivery status
+
+**Manual Digest Resend**:
+An explicit subscriber delivery of an already stored Daily Digest using `--resend-digest YYYY-MM-DD --send-email`. It does not fetch RSS, transcribe audio, or call OpenAI. It refuses missing or unsafe artifacts and uses an atomic delivery claim to prevent concurrent duplicate sends.
+_Avoid_: Force reprocessing, automatic retry
 
 **Episode Retry Queue**:
 Persistent `state.json.failed_episodes` records for failed episodes, with attempt counts, backoff and manual-confirmation status. Eligible failures can be retried across dates; a successful stored analysis removes the corresponding retry record. Queue changes can be saved before email delivery.
@@ -96,4 +104,4 @@ _Avoid_: Analysis database
 
 Daily RSS dry-run writes a run log but neither analyses nor delivers. Synthesis dry-run reads the selected store without generating a report or sending email; Turso reads still require connectivity.
 
-The current daily existing-digest shortcut can skip an undelivered digest when no episodes are pending and no processing errors exist. Deduplication is implemented; resend recovery must be verified independently. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for current evidence and [ADR 0003](docs/adr/0003-turso-production-analysis-store.md) for the database decision.
+The daily existing-digest shortcut can still skip an undelivered digest when no episodes are pending and no processing errors exist. Manual Digest Resend is the explicit recovery path and has mocked SMTP/SQLite/Turso-compatible tests; scheduled production receipt remains a separate validation gate. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for current evidence and [ADR 0003](docs/adr/0003-turso-production-analysis-store.md) for the database decision.

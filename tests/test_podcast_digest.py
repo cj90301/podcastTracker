@@ -19,6 +19,7 @@ def use_committed_prompt_example(monkeypatch):
     monkeypatch.delenv("ANALYSIS_PROMPT_PROPERTIES", raising=False)
     monkeypatch.delenv("OPENAI_FORCE_TLS12", raising=False)
     monkeypatch.setenv("ANALYSIS_PROMPTS_YAML", str(pd.PROMPT_YAML_EXAMPLE_PATH))
+    monkeypatch.setenv("ADMINISTRATOR_EMAIL", "administrator@example.test")
 
 
 def sample_episode(source: str, title: str, guid: str, day: str, link: str = "https://example.test/ep"):
@@ -178,6 +179,44 @@ def test_parse_bcc_recipients_accepts_comma_separated_string():
         "one@example.test",
         "two@example.test",
     ]
+
+
+def test_daily_digest_email_route_uses_administrator_for_empty_zero_success_and_transcription():
+    empty = pd.select_daily_digest_email_route(
+        matching_episode_count=0,
+        successful_analysis_count=0,
+        processing_errors=[],
+    )
+    zero_success = pd.select_daily_digest_email_route(
+        matching_episode_count=1,
+        successful_analysis_count=0,
+        processing_errors=[
+            pd.ProcessingError("Feed", "Episode", "summary", "failed")
+        ],
+    )
+    mixed_transcription = pd.select_daily_digest_email_route(
+        matching_episode_count=2,
+        successful_analysis_count=1,
+        processing_errors=[
+            pd.ProcessingError("Feed", "Episode", "transcription", "failed")
+        ],
+    )
+    partial_rss = pd.select_daily_digest_email_route(
+        matching_episode_count=1,
+        successful_analysis_count=1,
+        processing_errors=[pd.ProcessingError("Feed", "", "rss", "failed")],
+    )
+
+    assert (empty.audience, empty.reason) == ("administrator", "no_episodes")
+    assert (zero_success.audience, zero_success.reason) == (
+        "administrator",
+        "no_successful_analysis",
+    )
+    assert (mixed_transcription.audience, mixed_transcription.reason) == (
+        "administrator",
+        "transcription_failure",
+    )
+    assert (partial_rss.audience, partial_rss.reason) == ("subscriber", "normal")
 
 
 def test_load_prompt_templates_reads_yaml_example(monkeypatch):
@@ -768,9 +807,10 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     monkeypatch.setitem(sys.modules, "openai", None)
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [])
 
-    def send_email(config, subject, body):
+    def send_email(config, subject, body, **kwargs):
         sent["subject"] = subject
         sent["body"] = body
+        sent["recipient_override"] = kwargs.get("recipient_override")
 
     monkeypatch.setattr(pd, "send_email", send_email)
 
@@ -778,6 +818,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
 
     assert result == 0
     assert sent["subject"] == "財經Podcast追蹤器 2026-06-17"
+    assert sent["recipient_override"] == "administrator@example.test"
     assert "## KOL 共識雷達" in sent["body"]
     assert "成功分析 0 集" in sent["body"]
     assert "## 無新集數" in sent["body"]
@@ -797,8 +838,195 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert json.loads(digest_row[1]) == ["Good Feed", "Bad Feed"]
     assert json.loads(digest_row[2]) == ["Good Feed", "Bad Feed"]
     assert digest_row[3] == "財經Podcast追蹤器 2026-06-17"
-    assert digest_row[4] == "delivered"
+    assert digest_row[4] == "administrator_delivered"
     assert item_count == 0
+    store = pd.create_analysis_store()
+    assert store.get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience=pd.DAILY_DIGEST_AUDIENCE_ADMINISTRATOR,
+    ).status == "delivered"
+    assert store.get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience=pd.DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+    ).status == "not_applicable"
+
+
+def test_administrator_setting_is_required_only_when_administrator_route_is_used(
+    isolated_paths, monkeypatch
+):
+    monkeypatch.delenv("ADMINISTRATOR_EMAIL")
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [])
+    sent = {"called": False}
+    monkeypatch.setattr(
+        pd,
+        "send_email",
+        lambda *args, **kwargs: sent.update(called=True),
+    )
+
+    with pytest.raises(RuntimeError, match="ADMINISTRATOR_EMAIL"):
+        pd.run_daily_digest(
+            sample_args(send_email=True),
+            sample_config(),
+            ZoneInfo("Asia/Taipei"),
+        )
+
+    assert sent["called"] is False
+    delivery = pd.create_analysis_store().get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="administrator",
+    )
+    assert delivery.status == "failed"
+    assert delivery.error == "Administrator email configuration is missing or invalid."
+
+
+def test_administrator_email_uses_only_override_in_headers_and_smtp_envelope(
+    isolated_paths, monkeypatch
+):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message, **kwargs):
+            captured["message"] = message
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+
+    pd.send_email(
+        sample_config(),
+        "Administrator alert",
+        "body",
+        recipient_override="administrator@example.test",
+    )
+
+    message = captured["message"]
+    assert message["To"] == "administrator@example.test"
+    assert message["Cc"] is None
+    assert message["Bcc"] is None
+    assert captured["kwargs"]["to_addrs"] == ["administrator@example.test"]
+    assert captured["kwargs"]["from_addr"] == "sender@example.test"
+
+
+def test_manual_resend_uses_stored_digest_once_without_regeneration(
+    isolated_paths, monkeypatch
+):
+    store = pd.create_analysis_store()
+    analysis_id = store.save_episode_analysis(
+        pd.EpisodeAnalysisRecord(
+            episode=sample_episode("Good Feed", "Episode", "resend-guid", "2026-06-17"),
+            analysis_text="stored analysis",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+    store.save_daily_digest(
+        pd.DailyDigestRecord(
+            digest_date="2026-06-17",
+            generated_at=datetime.fromisoformat("2026-06-17T10:00:00+08:00"),
+            digest_markdown="# Stored Digest",
+            checked_sources=["Good Feed"],
+            no_new_sources=[],
+            errors=[],
+            episode_analysis_ids=[analysis_id],
+            email_subject="財經Podcast追蹤器 2026-06-17",
+            email_status="administrator_delivered",
+        )
+    )
+    store.update_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="subscriber",
+        status="pending_manual_release",
+        reason="transcription_failure",
+    )
+    sent = []
+    monkeypatch.setattr(pd, "create_analysis_store", lambda: store)
+    monkeypatch.setattr(pd, "parse_rss", lambda *args, **kwargs: pytest.fail("must not fetch RSS"))
+    monkeypatch.setattr(
+        pd,
+        "create_openai_client",
+        lambda: pytest.fail("must not create OpenAI client"),
+    )
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: sent.append((subject, body)))
+    args = argparse.Namespace(
+        resend_digest="2026-06-17",
+        dry_run=False,
+        send_email=True,
+    )
+
+    assert pd.run_resend_daily_digest_command(
+        args,
+        sample_config(),
+        ZoneInfo("Asia/Taipei"),
+    ) == 0
+    assert sent == [("[補寄] 財經Podcast追蹤器 2026-06-17", "# Stored Digest")]
+    delivery = store.get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience="subscriber",
+    )
+    assert delivery.status == "delivered"
+
+    with pytest.raises(RuntimeError, match="already complete"):
+        pd.run_resend_daily_digest_command(
+            args,
+            sample_config(),
+            ZoneInfo("Asia/Taipei"),
+        )
+    assert len(sent) == 1
+
+
+def test_manual_resend_refuses_digest_with_unresolved_transcription_failure(
+    isolated_paths, monkeypatch
+):
+    store = pd.create_analysis_store()
+    analysis_id = store.save_episode_analysis(
+        pd.EpisodeAnalysisRecord(
+            episode=sample_episode("Good Feed", "Episode", "failed-resend-guid", "2026-06-17"),
+            analysis_text="stored analysis",
+            analysis_created_at=datetime.fromisoformat("2026-06-17T09:00:00+08:00"),
+            summary_source="transcript",
+            digest_date="2026-06-17",
+        )
+    )
+    store.save_daily_digest(
+        pd.DailyDigestRecord(
+            digest_date="2026-06-17",
+            generated_at=datetime.fromisoformat("2026-06-17T10:00:00+08:00"),
+            digest_markdown="# Stored Digest",
+            checked_sources=["Good Feed"],
+            no_new_sources=[],
+            errors=[{"stage": "transcription", "reason": "failed"}],
+            episode_analysis_ids=[analysis_id],
+            email_subject="財經Podcast追蹤器 2026-06-17",
+            email_status="administrator_delivered",
+        )
+    )
+    monkeypatch.setattr(pd, "create_analysis_store", lambda: store)
+    monkeypatch.setattr(pd, "send_email", lambda *args, **kwargs: pytest.fail("must not send"))
+
+    with pytest.raises(RuntimeError, match="unresolved transcription failure"):
+        pd.run_resend_daily_digest_command(
+            argparse.Namespace(
+                resend_digest="2026-06-17",
+                dry_run=False,
+                send_email=True,
+            ),
+            sample_config(),
+            ZoneInfo("Asia/Taipei"),
+        )
 
 
 def test_send_email_encodes_non_ascii_subject(isolated_paths, monkeypatch):
@@ -1478,7 +1706,7 @@ def test_source_failure_logs_error_and_processes_other_source(isolated_paths, fa
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest\n\nsummary")
-    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body, **kwargs: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), sample_config(), ZoneInfo("Asia/Taipei"))
 
@@ -1541,7 +1769,7 @@ def test_episode_without_audio_requires_transcript_and_does_not_summarize(
         "build_daily_digest",
         lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest",
     )
-    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body, **kwargs: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
@@ -1586,7 +1814,7 @@ def test_transcription_failure_with_rich_description_does_not_summarize(
         lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest",
     )
 
-    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+    monkeypatch.setattr(pd, "send_email", lambda config, subject, body, **kwargs: None)
 
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
@@ -1626,19 +1854,30 @@ def test_episode_without_transcript_or_description_requires_manual_confirmation(
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
     monkeypatch.setattr(pd, "summarize_episode", lambda client, ep, transcript, cost_tracker=None: "summary")
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest\n\nsummary")
-    monkeypatch.setattr(pd, "send_email", lambda config, subject, body: None)
+    sent = {}
+    monkeypatch.setattr(
+        pd,
+        "send_email",
+        lambda config, subject, body, **kwargs: sent.update(kwargs),
+    )
 
     result = pd.run_daily_digest(sample_args(send_email=True), config, ZoneInfo("Asia/Taipei"))
 
     assert result == 0
     state = json.loads(pd.STATE_PATH.read_text(encoding="utf-8"))
-    assert "Good Feed:guid-success" in state["processed"]
+    assert "Good Feed:guid-success" not in state["processed"]
     assert "Good Feed:guid-empty" not in state["processed"]
     digest = (pd.OUTPUT_DIR / "2026-06-17.txt").read_text(encoding="utf-8")
     assert "Good Feed - Empty Episode [transcription]: Transcript is required for Episode Analysis." in digest
     cost = json.loads((pd.COST_DIR / "2026-06-17.json").read_text(encoding="utf-8"))
     assert cost["episodes_summarized"] == 1
     assert cost["errors"][0]["episode"] == "Empty Episode"
+    assert sent["recipient_override"] == "administrator@example.test"
+    subscriber_delivery = pd.create_analysis_store().get_daily_digest_delivery(
+        digest_date="2026-06-17",
+        audience=pd.DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+    )
+    assert subscriber_delivery.status == "pending_manual_release"
 
 
 def test_transcription_failure_without_description_is_manual_failure(isolated_paths, fake_openai, monkeypatch):
