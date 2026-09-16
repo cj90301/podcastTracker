@@ -1,3 +1,4 @@
+import json
 import sys
 import types
 from pathlib import Path
@@ -161,12 +162,30 @@ def test_dll_registration_precedes_ct2_import(local, monkeypatch):
     assert events[:2] == ["dll", "ct2"]
 
 
-def test_check_success_and_cli_route(local, monkeypatch, capsys):
+def test_check_defaults_to_local_large_v3_and_cli_route(local, monkeypatch, capsys):
+    monkeypatch.delenv("TRANSCRIBE_BACKEND")
     monkeypatch.setattr(sys, "argv", ["podcast_digest", "--check-transcriber"])
     assert pd.main() == 0
     output = capsys.readouterr().out
+    description = json.loads(output.splitlines()[-1])
+    assert description["backend"] == "local"
+    assert description["model"] == "large-v3"
     for key in ("cuda_device_count", "model_cached", "model_load_seconds", "model_dir", "cuda_dll_dirs"):
         assert key in output
+
+
+def test_openai_backend_remains_an_explicit_override(local, monkeypatch):
+    monkeypatch.setenv("TRANSCRIBE_BACKEND", "openai")
+    client = types.SimpleNamespace()
+    transcriber = tb.build_transcriber(client)
+    assert transcriber.describe() == {
+        "backend": "openai",
+        "model": "whisper-1",
+        "device": "remote",
+        "compute_type": None,
+        "batch_size": 0,
+        "model_load_seconds": 0.0,
+    }
 
 
 def test_transcribe_file_routes_local_and_saves(local, monkeypatch, tmp_path):

@@ -21,7 +21,8 @@
 - 排程註冊腳本：每日 00:00 處理前一天；每週一／四 08:00 產生綜整。
 - Daily Digest 依結果選擇訂閱者或管理員 audience，兩者交付狀態分開保存；管理員地址不寫入資料庫或日誌。
 - `--resend-digest YYYY-MM-DD --send-email` 只寄送既有 Digest，不重跑 RSS、轉錄或 OpenAI，並防止重複交付。
-- 本機 GPU 轉錄支援 `faster-whisper`、CUDA、模型快取與繁體中文轉換；目前 `.env` 預設仍為 `TRANSCRIBE_BACKEND=openai`。
+- 本機 GPU 轉錄支援 `faster-whisper`、CUDA、模型快取與繁體中文轉換；#82 已完成 operator 實機驗收，`.env` 與程式預設為 `TRANSCRIBE_BACKEND=local`、模型 `large-v3`。
+
 
 ## 行為界線與已知限制
 
@@ -41,13 +42,15 @@ PR #89 已合併至 `master`（merge commit `b4a4f44`），包含 Turso 後端�
 
 同批執行以本機 CUDA、`large-v3`、`int8_float16` 完成轉錄，證明本機 GPU 路徑可運作。2026-09-12 已依 #78 的四集模型比較決議採用 `large-v3`，`medium` 保留為低顯存替代方案。四天資料是在同一天手動補跑，不是連續四天排程證據；2026-09-07 曾有一次未完成紀錄，後續重試成功。
 
+#82 以財報狗 EP563 完成 `--latest-only` 實機驗收：35 分 21 秒音檔分兩段，以本機 CUDA 轉錄並寫入 Turso；完整流程 154.593 秒、GPU 顯存峰值 6765 MiB，兩段皆為 `backend: local` 且轉錄預估成本為 0。#84 已將程式與 operator `.env` 預設切為 `local`，第一次排程執行仍待排程註冊後驗證。
+
 本機測試指令見 [AGENTS.md](AGENTS.md#testing-guidelines)，測試後會還原原有後端環境變數。
 
 ## 待驗收與下一步
 
 1. 合併並在正式設定驗證 PR #92 的管理員路由與手動補寄。
 2. 完成 Turso 匯出至本機 SQLite 的備份流程（#75），並執行專用 `--check-database` 驗證連線與 schema。
-3. 完成本機 GPU 實機驗收紀錄並執行預設切換（#82、#84）；#78 已決議採用 `large-v3`，目前 backend 預設仍使用 OpenAI 轉錄。
+3. 觀察 #84 切換後第一次排程執行及連續一週本機轉錄；`large-v3` 已成為預設，OpenAI 保留為明確指定的回退 backend。
 4. 註冊 Windows 排程。兩個預設工作 `Podcast Finance Digest Daily Radar` 與 `Podcast Finance Digest Synthesis Reports` 目前都不存在。
 5. 依 [交付驗收文件](docs/scheduled-delivery-validation.md) 記錄連續 7 天每日交付與週一／四綜整；目前沒有已完成驗收的證據。
 6. 完成 #20 的 source 停用支援與 RSS 憑證問題、#23 的實際清理命令，以及 #42 的獨立精簡信件與交付 metadata。
