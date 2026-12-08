@@ -1,49 +1,28 @@
 {% extends "base.html" %}
-{% block title %}最新綜整報告{% endblock %}
+{% block title %}財經Podcast 追蹤器{% endblock %}
 {% block content %}
 <section class="page-header">
-  <h1>最新綜整報告</h1>
+  <h1>財經Podcast 追蹤器</h1>
   <p class="muted">讀取資料庫：{{ db_path }}</p>
 </section>
 
-{% if not latest %}
-  <section class="empty">
-    <h2>尚無綜整報告</h2>
-    <p>產生週一或週四綜整報告後，這裡會顯示最新結果。</p>
-  </section>
-{% else %}
-  <section class="summary">
-    <h2><a href="/reports/{{ latest.id }}">{{ latest.email_subject }}</a></h2>
-    <dl class="meta-grid">
-      <div><dt>狀態</dt><dd><span class="status status-{{ latest.status }}">{{ latest.status }}</span></dd></div>
-      <div><dt>期間</dt><dd>{{ latest.period_start }} 至 {{ latest.period_end }}</dd></div>
-      <div><dt>產生時間</dt><dd>{{ latest.generated_at }}</dd></div>
-      <div><dt>輸入分析數</dt><dd>{{ latest.input_analysis_count }}</dd></div>
-    </dl>
-  </section>
-
-  <section class="columns">
-    <div>
-      <h2>共同公司</h2>
-      {% include "_mention_list.html" with context %}
-    </div>
-    <div>
-      <h2>共同題材</h2>
-      <ul class="item-list">
-      {% for item in topics %}
-        <li><a href="/topics/{{ item.canonical_name }}">{{ item.display_name }}</a><span>{{ item.source_count }} sources / {{ item.episode_count }} episodes</span></li>
-      {% else %}
-        <li class="muted">尚無共同題材</li>
-      {% endfor %}
-      </ul>
-    </div>
-  </section>
-{% endif %}
+<section class="summary">
+  <h2>最近每日摘要</h2>
+  <ul class="item-list">
+  {% for digest in digests %}
+    <li>
+      <a href="/daily-digests/{{ digest.id }}">{{ digest.digest_date }}</a>
+      <span>{{ digest.episode_analysis_count }} 集分析</span>
+    </li>
+  {% else %}
+    <li class="muted">尚無每日摘要</li>
+  {% endfor %}
+  </ul>
+</section>
 
 <section class="summary">
   <h2>瀏覽入口</h2>
   <ul class="item-list compact-list">
-    <li><a href="/reports">歷史報告</a><span>Topic Heat and Consensus Report</span></li>
     <li><a href="/daily-digests">每日 Digest</a><span>Daily KOL Consensus Radar</span></li>
     <li><a href="/analyses">歷史分析結果</a><span>Episode Analysis</span></li>
     <li><a href="/topics">題材</a><span>KOL radar topic signals</span></li>

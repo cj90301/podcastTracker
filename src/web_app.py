@@ -60,26 +60,14 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
-        latest = web_queries.latest_report(selected_store)
-        mentions = (
-            web_queries.report_mentions(selected_store, latest["id"])
-            if latest
-            else {"topics": [], "companies": []}
-        )
         return render(
             request,
             "home.html",
             {
-                "latest": latest,
-                "topics": mentions["topics"][:5],
-                "companies": mentions["companies"][:10],
+                "digests": web_queries.list_daily_digests(selected_store)[:5],
                 "sources": web_queries.list_sources(selected_store)[:10],
             },
         )
-
-    @app.get("/reports", response_class=HTMLResponse)
-    def reports(request: Request):
-        return render(request, "reports.html", {"reports": web_queries.list_reports(selected_store)})
 
     @app.get("/daily-digests", response_class=HTMLResponse)
     def daily_digests(request: Request):
@@ -95,19 +83,6 @@ def create_app(
         if not digest:
             raise HTTPException(status_code=404, detail="Daily digest not found")
         return render(request, "daily_digest_detail.html", {"digest": digest})
-
-    @app.get("/reports/{report_id}", response_class=HTMLResponse)
-    def report_detail(request: Request, report_id: int):
-        report = web_queries.get_report(selected_store, report_id)
-        if not report:
-            raise HTTPException(status_code=404, detail="Report not found")
-        mentions = web_queries.report_mentions(selected_store, report_id)
-        references = web_queries.mention_rows(selected_store, report_id=report_id)
-        return render(
-            request,
-            "report_detail.html",
-            {"report": report, "mentions": mentions, "references": references},
-        )
 
     @app.get("/analyses", response_class=HTMLResponse)
     def analyses(request: Request):

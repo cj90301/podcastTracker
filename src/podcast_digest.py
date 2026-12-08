@@ -33,9 +33,6 @@ from episode_signals import STANCE_BEARISH, STANCE_BULLISH, STANCE_NEUTRAL, buil
 from podcast_models import Episode
 from rss_reader import find_sources, latest_episode, parse_rss
 from storage import load_json, save_json
-from synthesis_periods import SynthesisReportPeriod, scheduled_synthesis_report_period
-from synthesis_reports import build_email_subject as build_synthesis_email_subject
-from synthesis_reports import extract_mentions_with_model, generate_scheduled_synthesis_report
 from text_utils import normalize_text
 from transcription_backends import build_transcriber, check_transcriber
 
@@ -48,7 +45,6 @@ DATA_DIR = ROOT / "data"
 ANALYSIS_DB_PATH = DATA_DIR / "podcast_tracker.db"
 STATE_PATH = DATA_DIR / "state.json"
 OUTPUT_DIR = DATA_DIR / "digests"
-SYNTHESIS_OUTPUT_DIR = DATA_DIR / "synthesis_reports"
 AUDIO_DIR = DATA_DIR / "audio"
 COMPRESSED_AUDIO_DIR = DATA_DIR / "audio_compressed"
 TRANSCRIPT_DIR = DATA_DIR / "transcripts"
@@ -2146,152 +2142,10 @@ def parse_args() -> argparse.Namespace:
         "--repair-digest-date",
         help="Repair fallback Episode Analyses and rebuild one historical Daily Digest (YYYY-MM-DD).",
     )
-    parser.add_argument(
-        "--generate-synthesis",
-        choices=["scheduled"],
-        help="Generate a synthesis report from stored episode analyses.",
-    )
-    parser.add_argument("--synthesis-generated-at", help="Synthesis generated_at timestamp, ISO format.")
-    parser.add_argument("--synthesis-period-start", help="Explicit synthesis period start timestamp, ISO format.")
-    parser.add_argument("--synthesis-period-end", help="Explicit synthesis period end timestamp, ISO format.")
-    parser.add_argument("--synthesis-report-type", help="Report type used with an explicit synthesis period.")
     parser.add_argument("--audio-title", default="", help="Title used with --analyze-audio.")
     parser.add_argument("--audio-source", default="Local audio", help="Source name used with --analyze-audio.")
     parser.add_argument("--audio-link", default="", help="Source link used with --analyze-audio.")
     return parser.parse_args()
-
-
-def parse_local_datetime(value: str, tz: ZoneInfo) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    return parsed.astimezone(tz) if parsed.tzinfo else parsed.replace(tzinfo=tz)
-
-
-def synthesis_period_from_args(args: argparse.Namespace, tz: ZoneInfo) -> SynthesisReportPeriod:
-    generated_at = (
-        parse_local_datetime(args.synthesis_generated_at, tz)
-        if args.synthesis_generated_at
-        else datetime.now(tz)
-    )
-    if args.synthesis_period_start or args.synthesis_period_end:
-        if not args.synthesis_period_start or not args.synthesis_period_end:
-            raise RuntimeError("--synthesis-period-start and --synthesis-period-end must be provided together.")
-        return SynthesisReportPeriod(
-            report_type=args.synthesis_report_type or "scheduled",
-            period_start=parse_local_datetime(args.synthesis_period_start, tz),
-            period_end=parse_local_datetime(args.synthesis_period_end, tz),
-            generated_at=generated_at,
-        )
-    return scheduled_synthesis_report_period(generated_at, tz)
-
-
-def run_synthesis_command(args: argparse.Namespace, tz: ZoneInfo) -> int:
-    period = synthesis_period_from_args(args, tz)
-    store = create_analysis_store()
-    run_logger = create_run_logger(period.generated_at.date(), f"scheduled-synthesis-{period.report_type}")
-    try:
-        run_logger.log(
-            "start",
-            "scheduled synthesis run started",
-            run_type="scheduled_synthesis",
-            report_type=period.report_type,
-            period_start=period.period_start.isoformat(),
-            period_end=period.period_end.isoformat(),
-            generated_at=period.generated_at.isoformat(),
-            dry_run=args.dry_run,
-            send_email=args.send_email,
-        )
-        if args.dry_run:
-            analyses = (
-                store.list_episode_analyses(
-                    period_start=period.period_start,
-                    period_end=period.period_end,
-                    generated_at=period.generated_at,
-                )
-                if store.backend == "turso" or ANALYSIS_DB_PATH.exists()
-                else []
-            )
-            subject = build_synthesis_email_subject(period)
-            print("\n--- DRY RUN SCHEDULED SYNTHESIS ---\n")
-            print(f"Report Type: {period.report_type}")
-            print(f"Period: {period.period_start.isoformat()} to {period.period_end.isoformat()}")
-            print(f"Generated At: {period.generated_at.isoformat()}")
-            print(f"Input Analysis Count: {len(analyses)}")
-            if args.send_email:
-                print("\n--- DRY RUN SYNTHESIS EMAIL PREVIEW ---\n")
-                recipient_configured = bool(load_json(args.config, default={}).get("email", {}).get("recipient"))
-                print(f"Recipient Configured: {recipient_configured}")
-                print(f"Subject: {subject}")
-                print("Body: scheduled synthesis report would be generated and sent in a non-dry-run.")
-            print(f"Run log written to {run_logger.path}")
-            run_logger.log(
-                "finish",
-                "scheduled synthesis dry run completed",
-                input_analysis_count=len(analyses),
-            )
-            return 0
-
-        cost_tracker = CostTracker()
-        prompts = load_prompt_templates()
-        model = os.getenv("OPENAI_SYNTHESIS_MODEL", os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4o-mini"))
-
-        def synthesis_chat(_client, model, messages, temperature=0.2, cost_tracker=None):
-            return call_openai_chat(
-                create_openai_client(),
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                cost_tracker=cost_tracker,
-            )
-
-        def mention_extractor(*, analyses, website_markdown):
-            return extract_mentions_with_model(
-                client=None,
-                chat=synthesis_chat,
-                model=model,
-                analyses=analyses,
-                website_markdown=website_markdown,
-                cost_tracker=cost_tracker,
-            )
-
-        result = generate_scheduled_synthesis_report(
-            client=None,
-            store=store,
-            period=period,
-            output_dir=SYNTHESIS_OUTPUT_DIR,
-            prompts=prompts,
-            chat=synthesis_chat,
-            model=model,
-            cost_tracker=cost_tracker,
-            mention_extractor=mention_extractor,
-        )
-        run_logger.log(
-            "synthesis",
-            "scheduled synthesis report generated",
-            status=result.status,
-            report_id=result.report_id,
-            input_analysis_count=result.input_analysis_count,
-            output_path=result.output_path,
-        )
-        if args.send_email:
-            config = load_json(args.config, default={})
-            run_logger.log("email", "sending scheduled synthesis email", recipient_configured=True)
-            try:
-                send_email(config, result.email_subject, result.email_markdown)
-            except Exception as exc:
-                run_logger.log("email", "scheduled synthesis email delivery failed", error=sanitize_error(exc))
-                raise
-            run_logger.log("email", "scheduled synthesis email delivered")
-            print(f"Synthesis email sent to {config['email']['recipient']}")
-        print(
-            "Synthesis report written: "
-            f"status={result.status} id={result.report_id} "
-            f"input_analysis_count={result.input_analysis_count} path={result.output_path}"
-        )
-        print(f"Run log written to {run_logger.path}")
-        run_logger.log("finish", "scheduled synthesis run completed", status=result.status)
-        return 0
-    finally:
-        run_logger.close()
 
 
 def backup_analysis_database(target: date) -> Path:
@@ -2433,7 +2287,7 @@ def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneIn
     if integrity != "ok" or foreign_keys:
         raise RuntimeError(f"Post-repair database validation failed: integrity={integrity}, foreign_keys={foreign_keys}")
     print(f"Repaired Daily Digest with Analysis IDs: {[item.id for item in latest_analyses]}")
-    print("Email and Synthesis Report regeneration require separate human confirmation.")
+    print("Email delivery requires separate human confirmation.")
     return 0
 
 
@@ -3081,8 +2935,6 @@ def main() -> int:
         return run_repair_digest_command(args, config, tz)
     if args.resend_digest:
         return run_resend_daily_digest_command(args, config, tz)
-    if args.generate_synthesis:
-        return run_synthesis_command(args, tz)
     if args.latest_only:
         return process_single_episode_command(args, config, tz)
     return run_daily_digest(args, config, tz)

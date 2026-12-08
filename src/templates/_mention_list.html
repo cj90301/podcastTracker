@@ -1,7 +1,0 @@
-<ul class="item-list">
-{% for item in companies %}
-  <li><a href="/companies/{{ item.canonical_name }}">{{ item.display_name }}</a><span>{{ item.source_count }} sources / {{ item.episode_count }} episodes</span></li>
-{% else %}
-  <li class="muted">尚無共同公司</li>
-{% endfor %}
-</ul>

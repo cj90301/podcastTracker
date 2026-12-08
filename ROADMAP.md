@@ -7,9 +7,9 @@
 | 範圍 | 目前狀態與下一步 |
 | --- | --- |
 | Stage 0–1 | 基礎流程、設定與測試已存在；持續維護安裝文件 |
-| Stage 1.8–2 | 分析去重、重試、管理員專屬異常通知與手動補寄已於 PR #92 實作；待合併及正式環境驗收 |
+| Stage 1.8–2 | 分析去重、重試、管理員專屬異常通知與手動補寄已於 PR #92 實作；待正式環境驗收 |
 | Stage 3 | 排程腳本已實作；兩個預設 Windows 工作尚未註冊，連續 7 天驗收未開始 |
-| Stage 3.5 | Turso 每日流程已有端到端操作證據；備份、專用連線檢查、綜整排程、Email 獨立精簡版及進階趨勢瀏覽仍需補齊／驗收 |
+| Stage 3.5 | Turso 每日流程已有端到端操作證據；備份、專用連線檢查及進階趨勢瀏覽仍需補齊／驗收 |
 | Stage 4–5 | 後續規劃；不因核心測試通過而視為完成 |
 
 下一步補上 Turso 至本機 SQLite 備份與專用連線檢查，完成本機 GPU 預設切換後，再註冊排程並開始 7 天驗收。PR #92 的手動補寄與管理員路由已有模擬 SMTP 測試，但尚未取代正式排程收信證據。
@@ -21,15 +21,14 @@
 第一優先目標：
 
 1. 每天寄送「KOL 共識雷達」與每集節目分析內容。
-2. 每週一、四寄送期間內節目的「題材熱度與共識週報」。
-3. 提供本機網站，可依題材、公司、節目瀏覽，也能查看所有產生過的綜整內容與報告。
+2. 提供本機網站，可依每日摘要、單集分析、題材、公司與節目瀏覽。
 4. 每集分析需抽取題材、公司、產業、宏觀關鍵字，並判斷每個題材的語氣：偏多、偏空、中性。
 
 NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共識雷達主線。
 
 每日 email 使用純文字 Markdown，不附檔。開頭需有 5 行以內「KOL 共識雷達」，至少包含今日共識題材、升溫題材、主要分歧、成功分析集數、失敗需確認數與預估總成本。成功摘要需依 episode 分段呈現，每集各自執行分析 prompt，不再把多集摘要送進第二次跨集整合。
 
-每日 digest 不被週一/週四綜整取代。每日流程負責逐集分析、結構化抽取與資料收集；每日 KOL 共識雷達是當日輕量跨集整理，週一/週四題材熱度與共識週報是第二層報告，用已產生的逐集分析整理共同題材、共同公司、共同產業、宏觀變數、語氣變化、觀點差異與來源 episode。
+每日流程負責逐集分析、結構化抽取與資料收集；每日 KOL 共識雷達整理當天的題材、公司與觀點。
 
 ## Stage 0: 文件與環境清理
 
@@ -122,7 +121,7 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 
 ### 工作項目
 
-- 使用 `scripts/Register-PodcastDigestTask.ps1` 設定 Windows Task Scheduler：每日 00:00 以 `--date yesterday --send-email` 處理前一天；週一／四 08:00 執行 scheduled synthesis。
+- 使用 `scripts/Register-PodcastDigestTask.ps1` 設定 Windows Task Scheduler：每日 00:00 以 `--date yesterday --send-email` 處理前一天。
 - 確認排程使用正確 working directory、Python path 與 `.env`。
 - 每天執行結果需有 log 可查。
 
@@ -132,33 +131,11 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - email 可包含正常摘要、無新集數報告或部分失敗報告。
 - 7 天內若 SMTP 失敗、排程未啟動、state 誤更新或無 email，Stage 3 不算完成。
 
-## Stage 3.5: 週一/週四題材熱度與共識週報、本機網站
+## Stage 3.5: 分析資料庫與本機網站
 
-目標是把每日逐集分析沉澱成可查詢資料庫，並在週一、週四產生真正值得閱讀的「題材熱度與共識週報」。
-
-### 工作項目
-
-- 使用共用 Analysis Store；SQLite（預設）供本機開發，Turso 是正式分析資料庫，依 [ADR 0003](docs/adr/0003-turso-production-analysis-store.md)。Turso 每日分析保存與 Email 流程已有操作證據，備份與綜整排程仍待驗收。
-- 每日逐集分析完成後寫入 `episodes`、`episode_analyses` 與抽取結果資料表，並保留既有 TXT/JSON artifact。
-- 新增 backfill/import 指令，將既有 `data/digests/` 與成本 artifact 匯入資料庫。
-- 週一 08:00 產生上週四 00:00 到週日 23:59 的綜整報告。
-- 週四 08:00 產生本週一 00:00 到週三 23:59 的綜整報告。
-- 報告期間以分析產生時間為準，時區固定 `Asia/Taipei`。
-- 綜整報告列出題材熱度、共識度、語氣分布、共同公司、共同產業、宏觀關鍵字、來源節目、來源集數、分析日期與原始 link。
-- 共同題材與共同公司至少需被 2 個 episode 提到；只被 1 集提到但重要者可放入「單集但值得追蹤」區。
-- 週一/週四 email 提供精簡版，網站保存完整可追溯版。
-- 本機網站使用 FastAPI + Jinja 與所選 Analysis Store，介面唯讀；Turso 模式不依賴本機 DB 檔案。
-- 公司 alias 載入與 normalization 已有程式／測試；`config/company_aliases.json` 尚未隨 repo 提供，正式詞庫待整理。題材 taxonomy 是後續規劃。
-
-### 驗收標準
-
-- 每日逐集分析完成後可在所選 Analysis Store 查到 episode 與 analysis metadata。
-- 可用指令匯入既有分析結果。
-- 週一/週四期間計算有測試涵蓋。
-- 綜整報告每個共同題材與公司都可追溯來源 episode。
-- 本機網站可查看最新綜整、歷史綜整、逐集分析、公司頁、題材頁、節目頁、所有報告列表。
-- 題材頁可查看熱度變化、語氣變化、來源 episode 與相關公司/產業/宏觀關鍵字。
-- 第一版不需要公開部署、登入或網站編輯功能。
+- 以 Analysis Store 保存 Episode Analysis、Daily Digest 與交付紀錄，支援 SQLite 與 Turso。
+- 提供分析匯入、唯讀 schema 檢查和 Turso 至本機 SQLite 備份。
+- 本機網站可瀏覽每日摘要、單集分析、題材、公司、節目與轉錄歷史，並回查支援該訊號的單集分析。
 
 ## Stage 4: 擴頻道與 Prompt/Model 評測
 
@@ -212,7 +189,6 @@ NotebookLM 精簡稿與 HTML 美化 email 是 nice-to-have，不阻塞 KOL 共�
 - transcript quality gate：即使有 RSS description，轉錄失敗也不得建立成功分析；失敗可寫入 retry queue。
 - cost JSON schema 與警示門檻測試。
 - 逐集結構化抽取測試：題材、公司、產業、宏觀關鍵字與題材語氣。
-- 週一/週四報告期間計算測試，包含跨週與 `Asia/Taipei`。
 - SQLite 初始化、共用 Analysis Store 保存／backfill，以及 mock Turso connector 測試；Turso 專用連線／schema 檢查與備份獨立驗證。
 - company alias normalization 測試，例如 `TSMC`、`2330`、`台積電` 合併。
 - topic normalization 與題材語氣彙總測試。

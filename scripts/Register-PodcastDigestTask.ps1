@@ -1,11 +1,9 @@
 param(
     [string]$TaskName = "Podcast Finance Digest Daily Radar",
-    [string]$SynthesisTaskName = "Podcast Finance Digest Synthesis Reports",
     [string]$PythonPath = "",
     [string]$DailyTime = "00:00",
-    [string]$SynthesisTime = "08:00",
-    [ValidateSet("All", "Daily", "Synthesis")]
-    [string]$Mode = "All"
+    [ValidateSet("All", "Daily")]
+    [string]$Mode = "Daily"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,34 +23,16 @@ if (-not (Test-Path $PythonPath)) {
 $ScriptPath = Join-Path $Root "src\podcast_digest.py"
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun
 
-if ($Mode -in @("All", "Daily")) {
-    $DailyAction = New-ScheduledTaskAction `
-        -Execute $PythonPath `
-        -Argument "`"$ScriptPath`" --date yesterday --send-email" `
-        -WorkingDirectory $Root
-    $DailyTrigger = New-ScheduledTaskTrigger -Daily -At $DailyTime
-    Register-ScheduledTask `
-        -TaskName $TaskName `
-        -Action $DailyAction `
-        -Trigger $DailyTrigger `
-        -Settings $Settings `
-        -Description "Daily KOL Consensus Radar email delivery for the previous local day" `
-        -Force
-    Write-Host "Registered daily radar task '$TaskName' at $DailyTime."
-}
-
-if ($Mode -in @("All", "Synthesis")) {
-    $SynthesisAction = New-ScheduledTaskAction `
-        -Execute $PythonPath `
-        -Argument "`"$ScriptPath`" --generate-synthesis scheduled --send-email" `
-        -WorkingDirectory $Root
-    $SynthesisTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday, Thursday -At $SynthesisTime
-    Register-ScheduledTask `
-        -TaskName $SynthesisTaskName `
-        -Action $SynthesisAction `
-        -Trigger $SynthesisTrigger `
-        -Settings $Settings `
-        -Description "Monday and Thursday Topic Heat and Consensus Report email delivery" `
-        -Force
-    Write-Host "Registered synthesis report task '$SynthesisTaskName' on Monday/Thursday at $SynthesisTime."
-}
+$DailyAction = New-ScheduledTaskAction `
+    -Execute $PythonPath `
+    -Argument "`"$ScriptPath`" --date yesterday --send-email" `
+    -WorkingDirectory $Root
+$DailyTrigger = New-ScheduledTaskTrigger -Daily -At $DailyTime
+Register-ScheduledTask `
+    -TaskName $TaskName `
+    -Action $DailyAction `
+    -Trigger $DailyTrigger `
+    -Settings $Settings `
+    -Description "Daily KOL Consensus Radar email delivery for the previous local day" `
+    -Force
+Write-Host "Registered daily radar task '$TaskName' at $DailyTime."

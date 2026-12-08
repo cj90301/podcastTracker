@@ -74,7 +74,7 @@ def signal_episode_rows(db_path: DatabaseSource) -> list[dict]:
     return episodes
 
 
-def radar_topic_index(db_path: Path) -> dict[str, dict]:
+def radar_topic_index(db_path: DatabaseSource) -> dict[str, dict]:
     topics: dict[str, dict] = {}
     for episode in signal_episode_rows(db_path):
         for signal in episode["topics"]:
@@ -90,7 +90,6 @@ def radar_topic_index(db_path: Path) -> dict[str, dict]:
                     "display_name": name,
                     "source_count": 0,
                     "episode_count": 0,
-                    "report_count": 0,
                     "signal_count": 0,
                     "episodes": [],
                     "stance_distribution": {},
@@ -125,7 +124,7 @@ def radar_topic_index(db_path: Path) -> dict[str, dict]:
     return topics
 
 
-def radar_company_index(db_path: Path) -> dict[str, dict]:
+def radar_company_index(db_path: DatabaseSource) -> dict[str, dict]:
     companies: dict[str, dict] = {}
     for episode in signal_episode_rows(db_path):
         for signal in episode["companies"]:
@@ -142,7 +141,6 @@ def radar_company_index(db_path: Path) -> dict[str, dict]:
                     "aliases": [],
                     "source_count": 0,
                     "episode_count": 0,
-                    "report_count": 0,
                     "signal_count": 0,
                     "episodes": [],
                     "related_topics": [],
@@ -189,25 +187,6 @@ def signal_source_reference(episode: dict, signal: dict) -> dict:
         "stance": signal.get("stance_label") or signal.get("stance") or "",
         "context": signal.get("context") or signal.get("thesis") or "",
     }
-
-
-def list_reports(db_path: Path) -> list[dict]:
-    with connect(db_path) as connection:
-        rows = connection.execute(
-            """
-            SELECT id, report_type, status, period_start, period_end, generated_at,
-                   email_subject, input_analysis_count, prompt_version, model,
-                   cost_metadata_json, error_summary
-            FROM synthesis_reports
-            ORDER BY generated_at DESC, id DESC
-            """
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def latest_report(db_path: Path) -> dict | None:
-    reports = list_reports(db_path)
-    return reports[0] if reports else None
 
 
 def list_daily_digests(db_path: Path) -> list[dict]:
@@ -293,26 +272,6 @@ def daily_digest_display_markdown(markdown_text: str) -> str:
     return "\n\n".join(section for section in kept_sections if section).strip()
 
 
-def get_report(db_path: Path, report_id: int) -> dict | None:
-    with connect(db_path) as connection:
-        row = connection.execute(
-            """
-            SELECT id, report_type, status, period_start, period_end, generated_at,
-                   website_markdown, email_markdown, email_subject,
-                   input_analysis_ids_json, input_analysis_count, prompt_version,
-                   model, cost_metadata_json, error_summary, output_path
-            FROM synthesis_reports
-            WHERE id = ?
-            """,
-            (report_id,),
-        ).fetchone()
-    report = row_to_dict(row)
-    if report:
-        report["input_analysis_ids"] = json.loads(report["input_analysis_ids_json"] or "[]")
-        report["cost_metadata"] = json.loads(report["cost_metadata_json"] or "{}")
-    return report
-
-
 def get_episode_analysis(db_path: Path, analysis_id: int) -> dict | None:
     with connect(db_path) as connection:
         row = connection.execute(
@@ -383,12 +342,10 @@ def list_transcription_history(db_path: DatabaseSource) -> list[dict]:
                        ORDER BY successful.analysis_created_at DESC, successful.id DESC
                        LIMIT 1
                    ) AS successful_analysis_id,
-                   COUNT(DISTINCT ddi.daily_digest_id) AS daily_digest_count,
-                   COUNT(DISTINCT sr.report_id) AS synthesis_report_count
+                   COUNT(DISTINCT ddi.daily_digest_id) AS daily_digest_count
             FROM episode_analyses ea
             JOIN episodes e ON e.episode_key = ea.episode_key
             LEFT JOIN daily_digest_items ddi ON ddi.episode_analysis_id = ea.id
-            LEFT JOIN source_references sr ON sr.episode_analysis_id = ea.id
             WHERE ea.summary_source <> 'transcript' OR ea.transcription_error IS NOT NULL
             GROUP BY ea.id
             ORDER BY ea.analysis_created_at DESC, ea.id DESC
@@ -397,199 +354,26 @@ def list_transcription_history(db_path: DatabaseSource) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def mention_rows(db_path: Path, report_id: int | None = None, mention_type: str | None = None) -> list[dict]:
-    clauses = []
-    params: list[object] = []
-    if report_id is not None:
-        clauses.append("sr.report_id = ?")
-        params.append(report_id)
-    if mention_type:
-        clauses.append("sr.mention_type = ?")
-        params.append(mention_type)
-    where = "WHERE " + " AND ".join(clauses) if clauses else ""
-    with connect(db_path) as connection:
-        rows = connection.execute(
-            f"""
-            SELECT sr.report_id, sr.mention_type, sr.mention_id,
-                   sr.episode_analysis_id, sr.podcast_source, sr.episode_title,
-                   sr.episode_link, sr.analysis_created_at, sr.evidence_snippet
-            FROM source_references sr
-            {where}
-            ORDER BY sr.report_id DESC, sr.id
-            """,
-            params,
-        ).fetchall()
-    return [dict(row) for row in rows]
+def list_companies(db_path: DatabaseSource) -> list[dict]:
+    return sorted(
+        radar_company_index(db_path).values(),
+        key=lambda item: (-item["source_count"], -item["episode_count"], item["name"]),
+    )
 
 
-def report_mentions(db_path: Path, report_id: int) -> dict[str, list[dict]]:
-    with connect(db_path) as connection:
-        topics = [
-            dict(row)
-            for row in connection.execute(
-                """
-                SELECT id, canonical_topic AS canonical_name, display_name,
-                       source_count, episode_count, importance_rank, summary
-                FROM topic_mentions
-                WHERE report_id = ?
-                ORDER BY source_count DESC, episode_count DESC, importance_rank, display_name
-                """,
-                (report_id,),
-            ).fetchall()
-        ]
-        companies = []
-        for row in connection.execute(
-            """
-            SELECT id, canonical_company AS canonical_name, display_name, aliases_json,
-                   source_count, episode_count, importance_rank, summary
-            FROM company_mentions
-            WHERE report_id = ?
-            ORDER BY source_count DESC, episode_count DESC, importance_rank, display_name
-            """,
-            (report_id,),
-        ).fetchall():
-            item = dict(row)
-            item["aliases"] = json.loads(item["aliases_json"] or "[]")
-            companies.append(item)
-    refs = mention_rows(db_path, report_id=report_id)
-    for item in topics:
-        item["source_references"] = [
-            ref for ref in refs if ref["mention_type"] == "topic" and ref["mention_id"] == item["id"]
-        ]
-    for item in companies:
-        item["source_references"] = [
-            ref for ref in refs if ref["mention_type"] == "company" and ref["mention_id"] == item["id"]
-        ]
-    return {"topics": topics, "companies": companies}
+def get_company(db_path: DatabaseSource, name: str) -> dict | None:
+    return radar_company_index(db_path).get(name)
 
 
-def list_companies(db_path: Path) -> list[dict]:
-    signal_companies = radar_company_index(db_path)
-    with connect(db_path) as connection:
-        rows = connection.execute(
-            """
-            SELECT canonical_company AS name,
-                   MAX(display_name) AS display_name,
-                   MAX(aliases_json) AS aliases_json,
-                   COUNT(DISTINCT report_id) AS report_count,
-                   SUM(source_count) AS source_count,
-                   SUM(episode_count) AS episode_count
-            FROM company_mentions
-            GROUP BY canonical_company
-            ORDER BY source_count DESC, episode_count DESC, name
-            """
-        ).fetchall()
-    companies = []
-    for row in rows:
-        item = dict(row)
-        item["aliases"] = json.loads(item["aliases_json"] or "[]")
-        signal_item = signal_companies.pop(item["name"], None)
-        if signal_item:
-            item["source_count"] = max(item["source_count"] or 0, signal_item["source_count"])
-            item["episode_count"] = max(item["episode_count"] or 0, signal_item["episode_count"])
-            item["signal_count"] = signal_item["signal_count"]
-        else:
-            item["signal_count"] = 0
-        companies.append(item)
-    companies.extend(signal_companies.values())
-    companies.sort(key=lambda item: (-(item.get("source_count") or 0), -(item.get("episode_count") or 0), item["name"]))
-    return companies
+def list_topics(db_path: DatabaseSource) -> list[dict]:
+    return sorted(
+        radar_topic_index(db_path).values(),
+        key=lambda item: (-item["source_count"], -item["episode_count"], item["name"]),
+    )
 
 
-def get_company(db_path: Path, name: str) -> dict | None:
-    companies = [item for item in list_companies(db_path) if item["name"] == name]
-    if not companies:
-        return None
-    item = companies[0]
-    with connect(db_path) as connection:
-        mentions = [
-            dict(row)
-            for row in connection.execute(
-                """
-                SELECT cm.id, cm.report_id, cm.summary, cm.source_count,
-                       cm.episode_count, sr.generated_at, sr.email_subject
-                FROM company_mentions cm
-                JOIN synthesis_reports sr ON sr.id = cm.report_id
-                WHERE cm.canonical_company = ?
-                ORDER BY sr.generated_at DESC
-                """,
-                (name,),
-            ).fetchall()
-        ]
-    item["mentions"] = mentions
-    item["source_references"] = [
-        ref for ref in mention_rows(db_path, mention_type="company") if ref_for_mentions(ref, mentions)
-    ]
-    signal_item = radar_company_index(db_path).get(name)
-    item["signal_source_references"] = signal_item["episodes"] if signal_item else []
-    item["related_topics"] = signal_item["related_topics"] if signal_item else []
-    item["history"] = signal_item["history"] if signal_item else []
-    return item
-
-
-def list_topics(db_path: Path) -> list[dict]:
-    signal_topics = radar_topic_index(db_path)
-    with connect(db_path) as connection:
-        rows = connection.execute(
-            """
-            SELECT canonical_topic AS name,
-                   MAX(display_name) AS display_name,
-                   COUNT(DISTINCT report_id) AS report_count,
-                   SUM(source_count) AS source_count,
-                   SUM(episode_count) AS episode_count
-            FROM topic_mentions
-            GROUP BY canonical_topic
-            ORDER BY source_count DESC, episode_count DESC, name
-            """
-        ).fetchall()
-    topics = []
-    for row in rows:
-        item = dict(row)
-        signal_item = signal_topics.pop(item["name"], None)
-        if signal_item:
-            item["source_count"] = max(item["source_count"] or 0, signal_item["source_count"])
-            item["episode_count"] = max(item["episode_count"] or 0, signal_item["episode_count"])
-            item["signal_count"] = signal_item["signal_count"]
-        else:
-            item["signal_count"] = 0
-        topics.append(item)
-    topics.extend(signal_topics.values())
-    topics.sort(key=lambda item: (-(item.get("source_count") or 0), -(item.get("episode_count") or 0), item["name"]))
-    return topics
-
-
-def get_topic(db_path: Path, name: str) -> dict | None:
-    topics = [item for item in list_topics(db_path) if item["name"] == name]
-    if not topics:
-        return None
-    item = topics[0]
-    with connect(db_path) as connection:
-        mentions = [
-            dict(row)
-            for row in connection.execute(
-                """
-                SELECT tm.id, tm.report_id, tm.summary, tm.source_count,
-                       tm.episode_count, sr.generated_at, sr.email_subject
-                FROM topic_mentions tm
-                JOIN synthesis_reports sr ON sr.id = tm.report_id
-                WHERE tm.canonical_topic = ?
-                ORDER BY sr.generated_at DESC
-                """,
-                (name,),
-            ).fetchall()
-        ]
-    item["mentions"] = mentions
-    item["source_references"] = [
-        ref for ref in mention_rows(db_path, mention_type="topic") if ref_for_mentions(ref, mentions)
-    ]
-    signal_item = radar_topic_index(db_path).get(name)
-    item["signal_source_references"] = signal_item["episodes"] if signal_item else []
-    item["stance_distribution"] = signal_item["stance_distribution"] if signal_item else {}
-    item["related_companies"] = signal_item["related_companies"] if signal_item else []
-    item["industries"] = signal_item["industries"] if signal_item else []
-    item["macro_keywords"] = signal_item["macro_keywords"] if signal_item else []
-    item["history"] = signal_item["history"] if signal_item else []
-    return item
+def get_topic(db_path: DatabaseSource, name: str) -> dict | None:
+    return radar_topic_index(db_path).get(name)
 
 
 def list_sources(db_path: Path) -> list[dict]:
@@ -643,8 +427,3 @@ def get_source(db_path: Path, name: str) -> dict | None:
         "companies": companies,
         "episodes": matching,
     }
-
-
-def ref_for_mentions(ref: dict, mentions: list[dict]) -> bool:
-    mention_keys = {(mention["report_id"], mention["id"]) for mention in mentions}
-    return (ref["report_id"], ref["mention_id"]) in mention_keys
