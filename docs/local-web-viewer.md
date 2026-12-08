@@ -1,6 +1,6 @@
 # Local Web Viewer
 
-本機網站提供唯讀瀏覽介面，可查看每日摘要、逐集分析、週一／四綜整報告、題材、公司、節目與來源參照。資料來自所選 Analysis Store：預設 SQLite，也支援 Turso。
+本機網站提供唯讀瀏覽介面，可查看每日摘要、逐集分析、題材、公司、節目與來源參照。資料來自所選 Analysis Store：預設 SQLite，也支援 Turso。
 
 ## 啟動
 
@@ -49,20 +49,13 @@ Turso 的連線與 schema 可由 CLI `--check-database` 唯讀檢查，但它不
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --backfill-analyses
 ```
 
-再產生週一或週四綜整報告：
-
-```powershell
-.\.venv\Scripts\python.exe .\src\podcast_digest.py --generate-synthesis scheduled
-```
-
 ## 頁面
 
-- `/`：最新綜整、題材／公司摘要與節目入口。
+- `/`：最近每日摘要與節目入口。
 - `/daily-digests`、`/daily-digests/{digest_id}`：每日摘要列表／全文與單集分析連結。
 - `/analyses`：單集分析列表。
 - `/episodes/{analysis_id}`：分析全文、metadata 與 KOL radar signals。
 - `/transcription-history`：分析紀錄所提供的轉錄歷史資訊。
-- `/reports`、`/reports/{report_id}`：綜整列表／全文、期間、狀態與來源參照。
 - `/companies`、`/companies/{name}`：公司彙總與來源分析。
 - `/topics`、`/topics/{name}`：題材彙總、語氣與來源分析。
 - `/sources`、`/sources/{name}`：節目列表與各節目的分析／signals。
@@ -70,6 +63,6 @@ Turso 的連線與 schema 可由 CLI `--check-database` 唯讀檢查，但它不
 ## 限制
 
 - 第一版只讀，不提供 alias 編輯、刪除、重新產生報告或資料修正功能。
-- 公司 alias 修正仍由程式/設定維護；網站只顯示已保存的 aliases 與來源參照。
+- 公司與題材頁依單集分析的 Radar Signals 彙總，並連回來源集數。
 
 - 網站沒有登入或編輯介面，預設僅綁定 `127.0.0.1`。Turso 是遠端資料來源，不代表網站已公開部署。

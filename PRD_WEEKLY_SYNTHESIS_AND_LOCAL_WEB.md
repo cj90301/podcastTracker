@@ -1,5 +1,7 @@
 # PRD: Weekly Synthesis Reports and Local Web Viewer
 
+> 歷史需求文件：Synthesis Report 已停止，以下保留原始設計與歷史驗收紀錄。現行網站功能請見[本機網站操作指南](docs/local-web-viewer.md)。
+
 Historical target issue label: `ready-for-agent`; related GitHub issue status was reviewed on 2026-09-11.
 
 ## Revision Status — 2026-09-11

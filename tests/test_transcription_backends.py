@@ -175,6 +175,7 @@ def test_check_defaults_to_local_large_v3_and_cli_route(local, monkeypatch, caps
 
 
 def test_openai_backend_remains_an_explicit_override(local, monkeypatch):
+    monkeypatch.setenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
     monkeypatch.setenv("TRANSCRIBE_BACKEND", "openai")
     client = types.SimpleNamespace()
     transcriber = tb.build_transcriber(client)

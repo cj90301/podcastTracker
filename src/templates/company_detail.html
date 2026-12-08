@@ -15,7 +15,6 @@
   <div><dt>Sources</dt><dd>{{ company.source_count }}</dd></div>
   <div><dt>Episodes</dt><dd>{{ company.episode_count }}</dd></div>
   <div><dt>Signals</dt><dd>{{ company.signal_count if company.signal_count is defined else 0 }}</dd></div>
-  <div><dt>Reports</dt><dd>{{ company.report_count if company.report_count is defined else 0 }}</dd></div>
 </dl>
 
 <section class="columns">
@@ -44,7 +43,7 @@
 <section>
   <h2>單集 Radar Signals</h2>
   <ul class="reference-list">
-  {% for ref in company.signal_source_references %}
+  {% for ref in company.episodes %}
     <li>
       <a href="/episodes/{{ ref.episode_analysis_id }}">{{ ref.episode_title }}</a>
       <span>{{ ref.podcast_source }} · {{ ref.analysis_created_at }}{% if ref.topic %} · {{ ref.topic }}{% endif %}</span>
@@ -56,5 +55,4 @@
   </ul>
 </section>
 
-{% include "_source_references.html" with context %}
 {% endblock %}

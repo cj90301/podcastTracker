@@ -14,9 +14,6 @@ from analysis_store import (
     DailyDigestRecord,
     EpisodeAnalysisRecord,
     EpisodeAnalysisStore,
-    MentionRecord,
-    MentionSourceRecord,
-    SynthesisReportRecord,
 )
 from database_backend import (
     DatabaseConfigurationError,
@@ -272,9 +269,16 @@ def test_health_check_reports_missing_schema_without_creating_it(tmp_path):
         ).fetchone()[0] == 0
 
 
-def test_turso_backed_daily_synthesis_and_radar_views_are_traceable(tmp_path):
+def test_turso_backed_daily_and_radar_views_are_traceable(tmp_path):
     store, _remote_path, unused_local_path = turso_store(tmp_path)
-    analysis_id = store.save_episode_analysis(sample_record())
+    record = sample_record()
+    record.metadata = {
+        "kol_radar_signals": {
+            "topics": [{"name": "AI Servers", "companies": ["Example Co"]}],
+            "companies": [{"name": "Example Co", "topic": "AI Servers"}],
+        }
+    }
+    analysis_id = store.save_episode_analysis(record)
     failed_id = store.save_episode_analysis(
         EpisodeAnalysisRecord(
             episode=sample_episode("failed-guid"),
@@ -297,53 +301,6 @@ def test_turso_backed_daily_synthesis_and_radar_views_are_traceable(tmp_path):
             email_status="not_requested",
         )
     )
-    source_reference = MentionSourceRecord(
-        episode_analysis_id=analysis_id,
-        podcast_source="Backend Test",
-        episode_title="Episode guid-1",
-        episode_link="https://example.test/guid-1",
-        analysis_created_at="2026-07-28T09:00:00+08:00",
-        evidence_snippet="AI Servers demand",
-    )
-    report_id = store.save_synthesis_report(
-        SynthesisReportRecord(
-            report_type="scheduled",
-            status="completed",
-            period_start=datetime.fromisoformat("2026-07-28T00:00:00+08:00"),
-            period_end=datetime.fromisoformat("2026-07-28T23:59:59+08:00"),
-            generated_at=datetime.fromisoformat("2026-07-28T11:00:00+08:00"),
-            website_markdown="# Synthesis",
-            email_markdown="# Synthesis",
-            email_subject="Synthesis",
-            input_analysis_ids=[analysis_id],
-            input_analysis_count=1,
-        ),
-        topics=[
-            MentionRecord(
-                canonical_name="AI Servers",
-                display_name="AI Servers",
-                aliases=[],
-                source_count=1,
-                episode_count=1,
-                importance_rank=1,
-                summary="Demand remains strong",
-                source_references=[source_reference],
-            )
-        ],
-        companies=[
-            MentionRecord(
-                canonical_name="Example Co",
-                display_name="Example Co",
-                aliases=[],
-                source_count=1,
-                episode_count=1,
-                importance_rank=1,
-                summary="Order visibility improved",
-                source_references=[source_reference],
-            )
-        ],
-    )
-
     client = TestClient(create_app(store=store))
     routes = [
         "/",
@@ -352,8 +309,6 @@ def test_turso_backed_daily_synthesis_and_radar_views_are_traceable(tmp_path):
         f"/episodes/{analysis_id}",
         "/daily-digests",
         f"/daily-digests/{digest_id}",
-        "/reports",
-        f"/reports/{report_id}",
         "/topics",
         "/topics/AI%20Servers",
         "/companies",
@@ -400,45 +355,3 @@ def test_turso_daily_digest_retry_replaces_links_without_duplicates(tmp_path):
     with sqlite3.connect(remote_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM daily_digests").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM daily_digest_items").fetchone()[0] == 1
-
-
-def test_synthesis_report_and_mentions_rollback_together(tmp_path):
-    store, remote_path, _unused_local_path = turso_store(tmp_path)
-    invalid_reference = MentionSourceRecord(
-        episode_analysis_id=999,
-        podcast_source="Missing",
-        episode_title="Missing",
-        episode_link="",
-        analysis_created_at="2026-07-28T09:00:00+08:00",
-        evidence_snippet="missing",
-    )
-    report = SynthesisReportRecord(
-        report_type="scheduled",
-        status="completed",
-        period_start=datetime.fromisoformat("2026-07-28T00:00:00+08:00"),
-        period_end=datetime.fromisoformat("2026-07-28T23:59:59+08:00"),
-        generated_at=datetime.fromisoformat("2026-07-28T11:00:00+08:00"),
-        website_markdown="# Synthesis",
-        email_markdown="# Synthesis",
-        email_subject="Synthesis",
-        input_analysis_ids=[],
-        input_analysis_count=0,
-    )
-    topic = MentionRecord(
-        canonical_name="Invalid",
-        display_name="Invalid",
-        aliases=[],
-        source_count=1,
-        episode_count=1,
-        importance_rank=1,
-        summary="Invalid reference",
-        source_references=[invalid_reference],
-    )
-
-    with pytest.raises(Exception):
-        store.save_synthesis_report(report, topics=[topic], companies=[])
-
-    with sqlite3.connect(remote_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM synthesis_reports").fetchone()[0] == 0
-        assert connection.execute("SELECT COUNT(*) FROM topic_mentions").fetchone()[0] == 0
-        assert connection.execute("SELECT COUNT(*) FROM source_references").fetchone()[0] == 0

@@ -13,7 +13,7 @@
     <span>Analysis ID: {{ analysis.id }} · Created: {{ analysis.analysis_created_at | datetime }} · Digest Date: {{ analysis.digest_date }}</span>
     <span>Summary Source: {{ analysis.summary_source }}</span>
     <span>Transcription Error: {{ analysis.transcription_error or "未記錄" }}</span>
-    <span>Daily Digest references: {{ analysis.daily_digest_count }} · Synthesis Report references: {{ analysis.synthesis_report_count }}</span>
+    <span>Daily Digest references: {{ analysis.daily_digest_count }}</span>
     {% if analysis.successful_analysis_id %}
       <span>最新成功版本：<a href="/episodes/{{ analysis.successful_analysis_id }}">Analysis #{{ analysis.successful_analysis_id }}</a></span>
     {% else %}
