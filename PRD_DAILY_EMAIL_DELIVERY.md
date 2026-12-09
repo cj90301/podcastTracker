@@ -4,7 +4,7 @@ Historical target issue label: `ready-for-agent`; related GitHub issue status wa
 
 ## Revision Status — 2026-09-14
 
-This PRD retains the original delivery goal and story numbers. The current contract supersedes RSS-description fallback, email-body dry-run preview, and state-file-based analysis deduplication. PR #92 adds administrator-only abnormal-result delivery and explicit stored-Digest resend recovery with mocked SMTP and SQLite/Turso-compatible tests. Production merge and seven-day scheduled delivery remain unverified. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+This PRD retains the original delivery goal and story numbers. The current contract supersedes RSS-description fallback, email-body dry-run preview, and state-file-based analysis deduplication. PR #92 adds administrator-only abnormal-result delivery and explicit stored-Digest resend recovery with mocked SMTP and SQLite/Turso-compatible tests. PR #92 has merged. Seven-day scheduled delivery remains unverified. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 | Original requirement | Current contract |
 | --- | --- |
@@ -21,7 +21,7 @@ The existing-Digest shortcut remains, so ordinary reruns are not a delivery-reco
 
 ## Solution
 
-建立一條以每日 email 為核心的交付流程。系統每天檢查追蹤頻道；正常結果寄給訂閱者，無集數、零成功分析或最終轉錄失敗只寄管理員。email 開頭提供 5 行以內總覽，內容分為成功摘要、無新集數、失敗需人工確認。成功摘要必須依 episode 分段呈現，每集各自執行分析 prompt 並產生自己的摘要內容；每日 digest/email 只負責組裝各集結果，不再對多集內容做二次跨集整合。分析先存入 Analysis Store；各 audience 只有 SMTP 成功後才標記成功交付，retry queue 可提前更新。未交付訂閱者的安全補寄使用 stored-Digest resend。NotebookLM 精簡稿與 HTML email 美化不阻塞主線。
+建立一條以每日 email 為核心的交付流程。系統每天檢查追蹤頻道；正常結果寄給訂閱者，無集數、零成功分析或最終轉錄失敗只寄管理員。每集各自分析並儲存結果；有成功分析時，另由模型整合每日摘要。空日或整合模型失敗時採用本機版面。郵件同時提供 Markdown 純文字與 HTML 正文。分析先存入 Analysis Store；各 audience 只有 SMTP 成功後才標記成功交付，retry queue 可提前更新。未交付訂閱者的安全補寄使用 stored-Digest resend。NotebookLM 精簡稿為選用功能。
 
 ## User Stories
 
@@ -36,7 +36,7 @@ The existing-Digest shortcut remains, so ordinary reruns are not a delivery-reco
 9. As a podcast digest user, I want partial failures to still produce an email, so that one broken feed does not hide successful summaries.
 10. As a podcast digest user, I want a short email overview, so that I can understand the day’s status on mobile.
 11. As a podcast digest user, I want the overview to include successful summary count, no-new-source count, failure count, estimated cost, and status, so that I can assess the run at a glance.
-12. As a podcast digest user, I want the email to be plain-text Markdown, so that it is stable and easy to read across clients.
+12. As a podcast digest user, I want a plain-text Markdown body and an HTML alternative, so that the email is readable across clients.
 13. As a podcast digest user, I do not want attachments, so that email delivery remains simple and reliable.
 14. As a podcast digest user, I want total estimated cost and per-episode cost subtotal, so that I can monitor spend without reading token details.
 15. As a podcast digest user, I want detailed cost data kept outside the email, so that the message stays readable.
@@ -56,14 +56,14 @@ The existing-Digest shortcut remains, so ordinary reruns are not a delivery-reco
 29. As a podcast digest user, I want Windows Task Scheduler to run the workflow, so that the digest is delivered without manual action.
 30. As a podcast digest user, I want Stage 3 completion to require 7 consecutive days of email delivery, so that automation is proven stable.
 31. As a future user, I want NotebookLM output to remain optional, so that it does not delay reliable email delivery.
-32. As a future user, I want HTML email to remain optional, so that visual polish does not complicate the first reliable version.
+32. **Historical wording.** HTML email now ships alongside the plain-text body.
 
 ## Implementation Decisions
 
-- The main delivery contract is daily plain-text Markdown email.
+- Daily email includes a plain-text Markdown body and an HTML alternative.
 - Email sections are: overview, successful summaries, no-new-episode sources, and failures requiring manual confirmation.
-- Successful summaries are episode-scoped: one episode gets one analysis prompt call and one summary section.
-- The daily digest/email renderer must not send multiple episode summaries into another model call for cross-episode synthesis.
+- Episode Analyses are episode-scoped: one episode gets one analysis prompt call and one stored analysis.
+- When successful Episode Analyses exist, the Daily Digest passes them to a separate model call. Empty runs and synthesis errors use local rendering.
 - Empty-day emails are required, must list all tracked sources, and are delivered only to the administrator.
 - A final transcription failure routes the whole Daily Digest only to the administrator, including mixed success/failure; successful analyses remain stored for later correction and release.
 - Non-transcription partial failures preserve successful summaries and use normal subscriber delivery when at least one analysis succeeded.
@@ -80,7 +80,7 @@ The existing-Digest shortcut remains, so ordinary reruns are not a delivery-reco
 - Cost and episode warning thresholds are warnings only, not processing limits.
 - Missing audio or failed transcription must be reported as a failure, even when an RSS description exists.
 - Config validation is a gate before source expansion.
-- NotebookLM output and HTML email are nice-to-have.
+- NotebookLM output is optional.
 - Audio cleanup is manual-first, with dry-run and confirm semantics, and should not delete transcripts, digests, cost reports, or state.
 
 ## Testing Decisions
@@ -113,4 +113,4 @@ The pytest suite exists. Use SQLite explicitly for local tests and mocks for ext
 
 The PRD assumes the core user value is delivery assurance: one daily notification must be delivered unless SMTP itself fails. Subscribers receive normal successful results; the administrator alone receives no-episode, zero-success, and final-transcription-failure results. Partial non-transcription failures may still use subscriber delivery when successful work, empty sources, and failures are clearly separated.
 
-Historical publication note: initial issue publication was blocked by tooling at the time. Related GitHub issues were reviewed on 2026-09-11; issue status is tracked separately from this requirements document. Scheduled defaults are daily at 00:00 for yesterday; actual seven-day receipt records belong in [delivery validation](docs/scheduled-delivery-validation.md).
+Historical publication note: initial issue publication was blocked by tooling at the time. Related GitHub issues were reviewed on 2026-09-11; issue status is tracked separately from this requirements document. Scheduled defaults are daily at 03:00 for yesterday; actual seven-day receipt records belong in [delivery validation](docs/scheduled-delivery-validation.md).

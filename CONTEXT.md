@@ -17,7 +17,7 @@ A configured RSS feed that supplies podcast episodes for processing.
 _Avoid_: Source, feed
 
 **Daily Digest**:
-A daily delivery artifact that assembles independent episode analyses, a lightweight KOL Consensus Radar, and run status for the target day. The default daily schedule runs at 00:00 for the previous local day.
+A daily delivery artifact from 財經Podcast追蹤器. The model synthesizes successful Episode Analyses; empty days and model failures use local rendering. The default daily schedule runs at 03:00 for the previous local day.
 _Avoid_: Daily synthesis, daily report
 
 **Canonical Company**:

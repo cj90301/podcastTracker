@@ -593,7 +593,7 @@ def test_build_daily_digest_opens_with_kol_consensus_radar(monkeypatch):
         checked_sources=["Feed A", "Feed B", "Feed C"],
     )
 
-    assert "## KOL 共識雷達" in digest
+    assert "## 每日重點" in digest
     assert "今日共識題材：AI 伺服器（2 集 / 2 source；偏多 1 / 偏空 1）" in digest
     assert "主要分歧：AI 伺服器（2 集 / 2 source；偏多 1 / 偏空 1）" in digest
     assert "單集但值得追蹤：重電（1 集 / 1 source；中性 1）" in digest
@@ -814,7 +814,7 @@ def test_send_email_empty_day_lists_checked_sources_without_openai(isolated_path
     assert result == 0
     assert sent["subject"] == "財經Podcast追蹤器 2026-06-17"
     assert sent["recipient_override"] == "administrator@example.test"
-    assert "## KOL 共識雷達" in sent["body"]
+    assert "## 每日重點" in sent["body"]
     assert "成功分析 0 集" in sent["body"]
     assert "## 無新集數" in sent["body"]
     assert "- Good Feed" in sent["body"]
@@ -1390,6 +1390,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     config = sample_config()
     config["sources"] = [config["sources"][0]]
     sent = {}
+    delivery_calls = []
 
     monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
     monkeypatch.setattr(pd, "transcribe_episode", lambda client, ep, max_mb, cost_tracker=None, run_logger=None: "transcript")
@@ -1397,6 +1398,7 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     monkeypatch.setattr(pd, "build_daily_digest", lambda client, target, episode_summaries, cost_tracker=None, **kwargs: "# Digest")
 
     def send_email(config, subject, body):
+        delivery_calls.append(subject)
         sent["subject"] = subject
         sent["body"] = body
 
@@ -1412,6 +1414,52 @@ def test_send_email_success_writes_delivery_state(isolated_paths, fake_openai, m
     assert entry["digest_date"] == "2026-06-17"
     assert entry["delivery_status"] == "delivered"
     assert "emailed_at" in entry
+    result = pd.run_daily_digest(sample_args(send_email=True, force=True), config, ZoneInfo("Asia/Taipei"))
+    assert result == 0
+    assert delivery_calls == ["財經Podcast追蹤器 2026-06-17"]
+    assert pd.create_analysis_store().get_daily_digest("2026-06-17").email_status == "delivered"
+
+
+def test_partial_smtp_acceptance_requires_manual_review(isolated_paths, fake_openai, monkeypatch):
+    config = sample_config()
+    config["sources"] = [config["sources"][0]]
+    episode = sample_episode("Good Feed", "Episode 1", "guid-1", "2026-06-17")
+    monkeypatch.setattr(pd, "parse_rss", lambda source, tz: [episode])
+    monkeypatch.setattr(pd, "transcribe_episode", lambda *args, **kwargs: "transcript")
+    monkeypatch.setattr(pd, "summarize_episode", lambda *args, **kwargs: "summary")
+    monkeypatch.setattr(pd, "build_daily_digest", lambda *args, **kwargs: "# Digest")
+    monkeypatch.setenv("SMTP_USER", "sender@example.test")
+    monkeypatch.setenv("SMTP_PASSWORD", "test-password")
+    calls = []
+
+    class FakeSMTP:
+        def __init__(self, host, port):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message, **kwargs):
+            calls.append(message)
+            return {"refused@example.test": (550, b"refused")}
+
+    monkeypatch.setattr(pd.smtplib, "SMTP_SSL", FakeSMTP)
+    args = sample_args(send_email=True)
+    tz = ZoneInfo("Asia/Taipei")
+    with pytest.raises(pd.PartialEmailDeliveryError, match="SMTP refused 1 recipient"):
+        pd.run_daily_digest(args, config, tz)
+    store = pd.create_analysis_store()
+    assert store.get_daily_digest_delivery(
+        digest_date="2026-06-17", audience="subscriber",
+    ).status == "partial_delivery"
+    assert pd.run_daily_digest(sample_args(send_email=True, force=True), config, tz) == 0
+    assert len(calls) == 1
 
 
 def test_send_email_failure_prevents_state_update(isolated_paths, fake_openai, monkeypatch):

@@ -161,7 +161,7 @@ config/company_aliases.json
 .\.venv\Scripts\python.exe -m src.web_app
 ```
 
-目前頁面（完整操作與 `.env` 載入方式見 [網站文件](docs/local-web-viewer.md)）：
+退役前的網站頁面（現行路由與 `.env` 載入方式見 [網站文件](docs/local-web-viewer.md)）：
 
 - `/`: 最新綜整報告。
 - `/reports`: 歷史綜整報告列表。

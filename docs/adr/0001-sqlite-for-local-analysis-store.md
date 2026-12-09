@@ -2,7 +2,7 @@
 
 ## Status — partially superseded
 
-Updated 2026-09-06. [ADR 0003: Turso as the Production Analysis Store](0003-turso-production-analysis-store.md) supersedes the requirement that production analysis queries use SQLite. SQLite remains the default local development backend and portable backup format. CLI, synthesis and viewer workflows use the selected backend-neutral Analysis Store; Turso mode does not require a local SQLite database file.
+Updated 2026-09-06. [ADR 0003: Turso as the Production Analysis Store](0003-turso-production-analysis-store.md) supersedes the requirement that production analysis queries use SQLite. SQLite remains the default local development backend and portable backup format. Active CLI and viewer workflows use the selected backend-neutral Analysis Store; Turso mode does not require a local SQLite database file.
 
 The original decision below is preserved as historical context. Its file-artifact recovery and data-integrity principles still apply. This status describes the architecture decision, not verification of a production migration or connection; see [Project Status](../../PROJECT_STATUS.md) for implementation and validation evidence.
 

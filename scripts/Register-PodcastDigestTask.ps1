@@ -1,7 +1,7 @@
 param(
     [string]$TaskName = "Podcast Finance Digest Daily Radar",
     [string]$PythonPath = "",
-    [string]$DailyTime = "00:00",
+    [string]$DailyTime = "03:00",
     [ValidateSet("All", "Daily")]
     [string]$Mode = "Daily"
 )
@@ -33,6 +33,6 @@ Register-ScheduledTask `
     -Action $DailyAction `
     -Trigger $DailyTrigger `
     -Settings $Settings `
-    -Description "Daily KOL Consensus Radar email delivery for the previous local day" `
+    -Description "Podcast Tracker daily digest delivery for the previous local day" `
     -Force
 Write-Host "Registered daily radar task '$TaskName' at $DailyTime."

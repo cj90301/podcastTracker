@@ -1632,7 +1632,7 @@ def build_kol_radar_section(
 
     return "\n".join(
         [
-            "## KOL 共識雷達",
+            "## 每日重點",
             f"- 今日共識題材：{join_or_none(consensus)}",
             f"- 升溫/高頻題材：{join_or_none(top_topics)}",
             f"- 主要分歧：{join_or_none(disagreement)}",
@@ -1717,6 +1717,10 @@ def build_daily_warnings(episode_summaries: list[tuple[Episode, str]], cost_trac
     return warnings
 
 
+class PartialEmailDeliveryError(RuntimeError):
+    pass
+
+
 def send_email(
     config: dict,
     subject: str,
@@ -1746,9 +1750,14 @@ def send_email(
         smtp.login(user, password)
         message = build_email_message(sender, recipient, subject, body, bcc_recipients=bcc_recipients)
         if recipient_override:
-            smtp.send_message(message, from_addr=sender, to_addrs=[recipient])
+            refused = smtp.send_message(message, from_addr=sender, to_addrs=[recipient])
         else:
-            smtp.send_message(message)
+            refused = smtp.send_message(message)
+        if refused:
+            raise PartialEmailDeliveryError(
+                f"SMTP refused {len(refused)} recipient(s) after accepting others; "
+                "verify delivery manually before retrying."
+            )
 
 
 @dataclass(frozen=True)
@@ -2251,10 +2260,16 @@ def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneIn
     ]
     checked_sources = existing.checked_sources
     no_new_sources = existing.no_new_sources
+    retained_errors = existing.errors
     digest = build_daily_digest(
         client or create_openai_client(), target, episode_summaries,
         cost_tracker=cost_tracker, checked_sources=checked_sources,
-        no_new_sources=no_new_sources, processing_errors=[], run_logger=run_logger,
+        no_new_sources=no_new_sources,
+        processing_errors=[
+            ProcessingError(error["source"], error.get("episode") or "", error["stage"], error["reason"])
+            for error in retained_errors
+        ],
+        run_logger=run_logger,
     )
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     COST_DIR.mkdir(parents=True, exist_ok=True)
@@ -2273,12 +2288,13 @@ def run_repair_digest_command(args: argparse.Namespace, config: dict, tz: ZoneIn
         DailyDigestRecord(
             digest_date=target.isoformat(), generated_at=datetime.now(tz),
             digest_markdown=digest, checked_sources=checked_sources,
-            no_new_sources=no_new_sources, errors=[],
+            no_new_sources=no_new_sources, errors=retained_errors,
             episode_analysis_ids=[item.id for item in latest_analyses],
             output_path=output_path, cost_path=cost_path, cost_metadata=cost_payload,
             email_subject=build_daily_digest_subject(config, target),
             email_status="repair_pending_confirmation",
-        )
+        ),
+        preserve_delivery=True,
     )
     with sqlite3.connect(ANALYSIS_DB_PATH) as connection:
         integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
@@ -2324,6 +2340,9 @@ def run_resend_daily_digest_command(
     ):
         raise RuntimeError("Subscriber delivery is already complete or in progress; resend refused.")
 
+    if subscriber_delivery is not None and subscriber_delivery.status == "partial_delivery":
+        raise RuntimeError("Subscriber delivery needs manual reconciliation after partial SMTP acceptance.")
+
     subject = (
         f"[補寄] {digest.email_subject}"
         if digest.email_subject
@@ -2350,7 +2369,7 @@ def run_resend_daily_digest_command(
         store.update_daily_digest_delivery(
             digest_date=digest_date,
             audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
-            status="failed",
+            status="partial_delivery" if isinstance(exc, PartialEmailDeliveryError) else "failed",
             reason="manual_resend",
             error=sanitize_error(exc),
         )
@@ -2465,6 +2484,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 1 if processing_errors else 0
 
         selection_time = datetime.now(tz)
+        date_strings = {day.isoformat() for day in dates}
         successful_store = create_analysis_store()
         pending: list[Episode] = []
         pending_keys: set[str] = set()
@@ -2498,6 +2518,16 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             if episode_key in pending_keys:
                 continue
             if not args.force and not retry_is_eligible(failure, selection_time):
+                if failure.get("stage") == "transcription" and (
+                    failure.get("digest_date") in date_strings
+                    or str(failure.get("pub_dt") or "")[:10] in date_strings
+                ):
+                    processing_errors.append(
+                        ProcessingError(
+                            failure.get("source") or "", failure.get("title") or "", "transcription",
+                            failure.get("last_error") or "Transcription remains unresolved.",
+                        )
+                    )
                 continue
             try:
                 retry_episode = episode_from_retry_record(failure)
@@ -2740,7 +2770,8 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                             else "not_requested"
                         )
                     ),
-                )
+                ),
+                preserve_delivery=True,
             )
             existing_subscriber_delivery = store.get_daily_digest_delivery(
                 digest_date=target.isoformat(),
@@ -2754,6 +2785,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     store.update_daily_digest_delivery(
                         digest_date=target.isoformat(),
                         audience=DAILY_DIGEST_AUDIENCE_SUBSCRIBER,
+                        preserve_active=True,
                         status=(
                             "not_applicable"
                             if email_route.reason == "no_episodes"
@@ -2770,6 +2802,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                     digest_date=target.isoformat(),
                     audience=email_route.audience,
                     status="pending" if args.send_email else "not_requested",
+                    preserve_active=True,
                     reason=email_route.reason,
                 )
             run_logger.log(
@@ -2794,6 +2827,13 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
             return 0
 
         if args.send_email:
+            delivery_store = create_analysis_store()
+            if not delivery_store.claim_daily_digest_delivery(
+                digest_date=target.isoformat(), audience=email_route.audience, reason=email_route.reason,
+            ):
+                run_logger.log("email", "daily delivery already claimed or completed", audience=email_route.audience)
+                print("Email skipped: delivery is complete, in progress, or requires manual review.")
+                return 0
             administrator_recipient = None
             if email_route.audience == DAILY_DIGEST_AUDIENCE_ADMINISTRATOR:
                 try:
@@ -2839,7 +2879,7 @@ def run_daily_digest(args: argparse.Namespace, config: dict, tz: ZoneInfo) -> in
                 delivery_store.update_daily_digest_delivery(
                     digest_date=target.isoformat(),
                     audience=email_route.audience,
-                    status="failed",
+                    status="partial_delivery" if isinstance(exc, PartialEmailDeliveryError) else "failed",
                     reason=email_route.reason,
                     error=delivery_error,
                 )
@@ -2898,6 +2938,11 @@ def main() -> int:
         if (ROOT / ".env").exists():
             raise RuntimeError("python-dotenv is not installed. Run: python -m pip install -r requirements.txt")
     args = parse_args()
+    if args.dry_run and (
+        args.backfill_analyses or args.latest_only or args.transcribe_file or args.split_audio
+        or args.compress_audio or args.analyze_audio or args.send_telegram_file or args.check_transcriber
+    ):
+        raise SystemExit("--dry-run is not supported for the selected command.")
 
     if args.check_database:
         return check_database_command()
