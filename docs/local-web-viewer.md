@@ -41,7 +41,7 @@ CLI 會載入根目錄 `.env`，網站的直接啟動指令不會。若要讓網
 .\.venv\Scripts\python.exe -m uvicorn src.web_app:app --host 127.0.0.1 --port 8000 --env-file .env
 ```
 
-Turso 的連線與 schema 可由 CLI `--check-database` 唯讀檢查，但它不是初始化或資料遷移指令。正式遠端連線需另外驗證；本機 pytest 通過不代表遠端可用。
+CLI `--check-database` 會檢查連線與必要資料表名稱。欄位、索引與外鍵須另外驗證。SQLite 檔案不存在時，連線可能建立空檔。正式遠端連線需另外驗證。
 
 若要將既有逐集分析 artifacts 回填至所選後端（會寫入資料庫），使用：
 
@@ -54,8 +54,8 @@ Turso 的連線與 schema 可由 CLI `--check-database` 唯讀檢查，但它不
 - `/`：最近每日摘要與節目入口。
 - `/daily-digests`、`/daily-digests/{digest_id}`：每日摘要列表／全文與單集分析連結。
 - `/analyses`：單集分析列表。
-- `/episodes/{analysis_id}`：分析全文、metadata 與 KOL radar signals。
-- `/transcription-history`：分析紀錄所提供的轉錄歷史資訊。
+- `/episodes/{analysis_id}`：分析全文、metadata 與結構化投資訊號。
+- `/transcription-history`：既有分析中的非逐字稿來源或轉錄錯誤紀錄，可查對應的成功分析。完整執行紀錄請查日誌。
 - `/companies`、`/companies/{name}`：公司彙總與來源分析。
 - `/topics`、`/topics/{name}`：題材彙總、語氣與來源分析。
 - `/sources`、`/sources/{name}`：節目列表與各節目的分析／signals。
@@ -63,6 +63,6 @@ Turso 的連線與 schema 可由 CLI `--check-database` 唯讀檢查，但它不
 ## 限制
 
 - 第一版只讀，不提供 alias 編輯、刪除、重新產生報告或資料修正功能。
-- 公司與題材頁依單集分析的 Radar Signals 彙總，並連回來源集數。
+- 公司與題材頁彙總單集分析的結構化投資訊號，並連回來源集數。
 
 - 網站沒有登入或編輯介面，預設僅綁定 `127.0.0.1`。Turso 是遠端資料來源，不代表網站已公開部署。

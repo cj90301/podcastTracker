@@ -1,7 +1,7 @@
 # Turso as the Production Analysis Store
 
 Turso is the intended sole writable production database for Episodes, Episode
-Analyses, Daily Digests, Synthesis Reports, mentions, and source references.
+Analyses, Daily Digests, and their delivery records. Synthesis Reports were retired in PR #93.
 SQLite remains the deterministic local development backend and the portable
 backup format.
 
@@ -13,8 +13,7 @@ existing when Turso is selected.
 
 File artifacts remain human-readable exports and recovery inputs. They do not
 replace a successful database transaction. A Daily Digest is not marked as
-delivered until SMTP succeeds, and a Synthesis Report and its mentions and
-source references are committed atomically.
+delivered until SMTP accepts all recipients for that delivery. Partial acceptance requires manual reconciliation.
 
 This decision supersedes ADR 0001 and ADR 0002 wherever those documents require
 SQLite as the production query store. Their local-first and read-only viewer

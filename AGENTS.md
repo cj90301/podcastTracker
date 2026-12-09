@@ -4,14 +4,14 @@
 
 ## Project Structure & Module Organization
 
-This repository is a Python podcast digest tool. Source code lives in `src/`, with `podcast_digest.py` as the main CLI entry point. Supporting modules include RSS parsing, text helpers, data models, backend-neutral analysis storage (`analysis_store.py`, `database_backend.py`), artifact backfill, signal extraction, synthesis reports, and the FastAPI viewer (`web_app.py`, `web_queries.py`, `web_rendering.py`, templates/static assets). Automated tests live in `tests/`. Configuration lives in `config/sources.json`; local secrets belong in `.env`, using `.env.example` as the template. Runtime outputs are written under `data/`, including audio, transcripts, digests, costs, and state. Windows helper scripts live in `scripts/`. Installed agent skills are under `.agents/skills/`.
+This repository is a Python podcast digest tool. Source code lives in `src/`, with `podcast_digest.py` as the main CLI entry point. Supporting modules include RSS parsing, text helpers, data models, backend-neutral analysis storage (`analysis_store.py`, `database_backend.py`), artifact backfill, signal extraction and the FastAPI viewer (`web_app.py`, `web_queries.py`, `web_rendering.py`, templates/static assets). Automated tests live in `tests/`. Configuration lives in `config/sources.json`; local secrets belong in `.env`, using `.env.example` as the template. Runtime outputs are written under `data/`, including audio, transcripts, digests, costs, and state. Windows helper scripts live in `scripts/`. Local agent skills, when installed, are under `.agents/skills/` and are ignored by Git.
 
 ## Build, Test, and Development Commands
 
 Create the virtual environment and install dependencies:
 
 ```powershell
-.\.python\python.exe -m venv .venv
+py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
@@ -45,7 +45,7 @@ Use Python 3.11+ style with 4-space indentation, type hints where they clarify d
 
 ## Testing Guidelines
 
-Use the pytest suite in `tests/`, with `test_*.py` files and `test_*` functions. Cover RSS/config validation, successful-analysis database deduplication, delivery metadata and retry queue behavior, dry-run boundaries, cost schema, mocked email, backfill, synthesis periods, and viewer queries.
+Use the pytest suite in `tests/`, with `test_*.py` files and `test_*` functions. Cover RSS/config validation, successful-analysis database deduplication, delivery metadata and retry queue behavior, dry-run boundaries, cost schema, mocked email, backfill, and viewer queries.
 
 Run local tests with SQLite explicitly selected so CLI tests loading `.env` do not accidentally select production Turso. Restore the previous process setting afterward:
 
@@ -75,7 +75,7 @@ To create a PR, use `gh pr create --draft` with `--base` set to the remote repos
 
 ## Security & Configuration Tips
 
-Never commit `.env`, API keys, SMTP passwords, downloaded audio, or generated private digests. Keep secrets in `.env`. Treat `data/` as runtime output, not source. Email sending should only happen with `--send-email`; use `--dry-run` when checking behavior without side effects.
+Never commit `.env`, API keys, SMTP passwords, downloaded audio, or generated private digests. Keep secrets in `.env`. Treat `data/` as runtime output, not source. Email sending requires `--send-email`. Daily RSS dry-run checks RSS and writes a log; repair and resend have command-specific dry-run behavior.
 
 ## Agent skills
 

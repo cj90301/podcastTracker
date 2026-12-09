@@ -1,4 +1,5 @@
 .env
+/.agents/
 .python/
 .venv/
 data/

@@ -482,7 +482,7 @@ class EpisodeAnalysisStore:
             ).fetchall()
         return [int(row[0]) for row in rows]
 
-    def save_daily_digest(self, record: DailyDigestRecord) -> int:
+    def save_daily_digest(self, record: DailyDigestRecord, *, preserve_delivery: bool = False) -> int:
         self.initialize()
         now = datetime.now(record.generated_at.tzinfo).isoformat()
         with self._connect() as connection:
@@ -505,8 +505,12 @@ class EpisodeAnalysisStore:
                     cost_path = excluded.cost_path,
                     cost_metadata_json = excluded.cost_metadata_json,
                     email_subject = excluded.email_subject,
-                    email_status = excluded.email_status,
-                    emailed_at = excluded.emailed_at,
+                    email_status = CASE
+                        WHEN ? AND daily_digests.email_status IN ('delivered', 'administrator_delivered')
+                        THEN daily_digests.email_status ELSE excluded.email_status END,
+                    emailed_at = CASE
+                        WHEN ? AND daily_digests.email_status IN ('delivered', 'administrator_delivered')
+                        THEN daily_digests.emailed_at ELSE excluded.emailed_at END,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -524,6 +528,8 @@ class EpisodeAnalysisStore:
                     record.emailed_at.isoformat() if record.emailed_at else None,
                     now,
                     now,
+                    preserve_delivery,
+                    preserve_delivery,
                 ),
             )
             digest_row = connection.execute(
@@ -579,6 +585,7 @@ class EpisodeAnalysisStore:
         reason: str | None = None,
         emailed_at: datetime | None = None,
         error: str | None = None,
+        preserve_active: bool = False,
     ) -> None:
         self.initialize()
         now = datetime.now(emailed_at.tzinfo if emailed_at else None).isoformat()
@@ -602,6 +609,7 @@ class EpisodeAnalysisStore:
                     emailed_at = excluded.emailed_at,
                     error = excluded.error,
                     updated_at = excluded.updated_at
+                WHERE NOT ? OR daily_digest_deliveries.status NOT IN ('delivered', 'sending', 'partial_delivery')
                 """,
                 (
                     int(digest_row[0]),
@@ -612,6 +620,7 @@ class EpisodeAnalysisStore:
                     error,
                     now,
                     now,
+                    preserve_active,
                 ),
             )
 
@@ -664,17 +673,23 @@ class EpisodeAnalysisStore:
                     daily_digest_id, audience, status, reason, emailed_at,
                     error, created_at, updated_at
                 )
-                VALUES (?, ?, 'sending', ?, NULL, NULL, ?, ?)
+                SELECT ?, ?, 'sending', ?, NULL, NULL, ?, ?
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM daily_digests WHERE id = ? AND email_status = ?
+                )
                 ON CONFLICT(daily_digest_id, audience) DO UPDATE SET
                     status = 'sending',
                     reason = excluded.reason,
                     emailed_at = NULL,
                     error = NULL,
                     updated_at = excluded.updated_at
-                WHERE daily_digest_deliveries.status NOT IN ('delivered', 'sending')
+                WHERE daily_digest_deliveries.status NOT IN ('delivered', 'sending', 'partial_delivery')
                 RETURNING id
                 """,
-                (int(digest_row[0]), audience, reason, now, now),
+                (
+                    int(digest_row[0]), audience, reason, now, now, int(digest_row[0]),
+                    "administrator_delivered" if audience == "administrator" else "delivered",
+                ),
             ).fetchone()
         return claimed is not None
 

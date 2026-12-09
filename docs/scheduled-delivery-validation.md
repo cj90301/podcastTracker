@@ -1,18 +1,30 @@
 # Scheduled Delivery Validation
 
-Use this checklist to verify daily KOL Consensus Radar delivery from Windows Task Scheduler. Manual catch-up runs do not count toward the seven-day acceptance period.
+Use this checklist to verify Windows Task Scheduler delivery of the daily digest from 財經Podcast追蹤器. Manual catch-up runs do not count toward the seven-day acceptance period.
+
+## Operator Status
+
+On 2026-12-09, the operator confirmed the daily Windows task works. Windows Task
+Scheduler showed the daily task registered at 03:00, with result `0` for its
+last recorded run on 2026-11-22. Both the daily task and the retired Synthesis
+task were disabled at the time of inspection. The read-only Turso connection
+and analysis schema check also passed on 2026-12-09.
+
+Local logs show delivery runs completing on November 11–15 and November 17–22.
+The available logs have a gap on November 16, and mailbox receipt has not been
+recorded day by day. The seven-day delivery checklist remains open.
 
 ## Preflight Checks
 
 Confirm the intended database backend before delivery. The CLI loads the repository `.env`; existing process environment variables take precedence. Keep credentials out of screenshots and validation records.
 
-The read-only database connection/schema check is:
+Check the database connection and required table names:
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --check-database
 ```
 
-This checks the selected backend; it does not initialize or migrate a missing schema. Completed Turso workflows are operational evidence, but this dedicated connection/schema check should still be recorded separately from mocked/local tests.
+The check verifies table names. Column, index and foreign-key compatibility require separate validation. Connecting to a missing SQLite file may create an empty file.
 
 Inspect the default task names and their latest results without running them:
 
@@ -48,7 +60,7 @@ Register the task from the repository root:
 .\scripts\Register-PodcastDigestTask.ps1
 ```
 
-The task runs daily at 00:00 with --date yesterday --send-email. Use -DailyTime to change the time. If upgrading a machine that registered Podcast Finance Digest Synthesis Reports, disable that legacy task in Windows Task Scheduler.
+The task runs daily at 03:00 with `--date yesterday --send-email`. Registration replaces the same-named task. To resume an existing 03:00 task, enable it in Windows Task Scheduler. Use `-DailyTime` when registering another time. Keep the retired Synthesis Reports task disabled.
 
 ## Manual Production Commands
 
@@ -97,7 +109,7 @@ Stage 3 is complete only if all of these are true:
 
 - A daily notification is received every day: normal results by subscribers; empty, zero-success, and final-transcription-failure results by the administrator only.
 - Partial source or episode failures appear in email and logs without blocking successful items.
-- Daily Digest is marked `delivered` only after SMTP succeeds; SMTP failure is recorded as `failed`.
+- Check the audience record for `delivered` or `failed`. The Daily Digest uses `administrator_delivered` or `administrator_failed` for administrator delivery. A `partial_delivery` audience record needs manual reconciliation before any further delivery.
 - `processed` entries for newly analysed episodes receive successful delivery metadata only after SMTP succeeds. `failed_episodes` retry records may be written or cleared before SMTP; those writes are not evidence of delivery.
 - Successful analyses are stored before email delivery and prevent repeated transcription; verify database deduplication separately from email receipt.
 - Logs clearly identify the run type and status.
@@ -107,7 +119,7 @@ Stage 3 is complete only if all of these are true:
 
 The daily flow still skips output when there are no pending episodes, no processing errors, and a Daily Digest already exists for the date. Do not use an ordinary rerun as delivery recovery.
 
-After confirming that the stored Digest has successful analyses and no unresolved transcription failure, use:
+After verifying that the stored Digest has successful analyses and its saved errors contain no unresolved transcription failure, use the manual command below. Repairing the transcript alone does not clear the stored Digest error.
 
 ```powershell
 .\.venv\Scripts\python.exe .\src\podcast_digest.py --resend-digest YYYY-MM-DD --send-email
